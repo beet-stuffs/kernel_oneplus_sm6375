@@ -1004,6 +1004,15 @@ struct msm_drm_thread {
 	struct kthread_worker worker;
 };
 
+struct msm_idle {
+	u32 timeout_ms;
+	u32 encoder_mask;
+	u32 active_mask;
+
+	spinlock_t lock;
+	struct delayed_work work;
+};
+
 struct msm_drm_private {
 
 	struct drm_device *dev;
@@ -1115,6 +1124,8 @@ struct msm_drm_private {
 	 * ioctl.
 	 */
 	struct task_struct *struct_mutex_task;
+
+	struct msm_idle idle;
 
 	/* list of clients waiting for events */
 	struct list_head client_event_list;
@@ -1394,6 +1405,7 @@ void __exit msm_dsi_unregister(void);
 int msm_dsi_modeset_init(struct msm_dsi *msm_dsi, struct drm_device *dev,
 			 struct drm_encoder *encoder);
 #endif /* CONFIG_DRM_MSM_DSI */
+void msm_idle_set_state(struct drm_encoder *encoder, bool active);
 
 #if IS_ENABLED(CONFIG_DRM_MSM_MDP5)
 void __init msm_mdp_register(void);
