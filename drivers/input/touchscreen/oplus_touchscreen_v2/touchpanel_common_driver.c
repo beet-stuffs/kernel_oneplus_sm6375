@@ -751,6 +751,7 @@ static void tp_gesture_handle(struct touchpanel_data *ts)
 	struct gesture_info gesture_info_temp;
 	int retval = 0;
 	int index = 0;
+	unsigned int key;
 	struct touchpanel_data *g_ts = NULL;
 
 	if (((!ts->ts_ops->get_gesture_info) && (!ts->enable_point_auto_change))
@@ -824,10 +825,26 @@ static void tp_gesture_handle(struct touchpanel_data *ts)
 			}
 		}
 
-		input_report_key(ts->input_dev, KEY_F4, 1);
-		input_sync(ts->input_dev);
-		input_report_key(ts->input_dev, KEY_F4, 0);
-		input_sync(ts->input_dev);
+		/* oscar's Android 17 wakes on KEY_WAKEUP, as 5.4 sent for double tap */
+		/*
+		 * Independent gesture control, as on 5.4: only enabled gestures
+		 * are reported, double tap as KEY_WAKEUP, others one key each.
+		 */
+		if (!ts->black_gesture_indep_support)
+			key = KEY_F4;
+		else if (!(ts->gesture_enable_indep & (1 << gesture_info_temp.gesture_type)))
+			key = 0;
+		else if (gesture_info_temp.gesture_type == DOU_TAP)
+			key = KEY_WAKEUP;
+		else
+			key = KEY_GESTURE_START + gesture_info_temp.gesture_type;
+
+		if (key) {
+			input_report_key(ts->input_dev, key, 1);
+			input_sync(ts->input_dev);
+			input_report_key(ts->input_dev, key, 0);
+			input_sync(ts->input_dev);
+		}
 
 	} else if (gesture_info_temp.gesture_type == FINGER_PRINTDOWN) {
 		ts->fp_info.touch_state = 1;
@@ -1962,6 +1979,13 @@ static int init_input_device(struct touchpanel_data *ts)
 
 	if (ts->black_gesture_support) {
 		set_bit(KEY_F4, ts->input_dev->keybit);
+		set_bit(KEY_WAKEUP, ts->input_dev->keybit);
+		if (ts->black_gesture_indep_support) {
+			int i;
+
+			for (i = DOU_TAP + 1; i <= S_GESTURE; i++)
+				set_bit(KEY_GESTURE_START + i, ts->input_dev->keybit);
+		}
 #ifdef CONFIG_OPLUS_TP_APK
 		set_bit(KEY_POWER, ts->input_dev->keybit);
 #endif /*end of CONFIG_OPLUS_TP_APK*/
@@ -4407,7 +4431,8 @@ int register_common_touch_device(struct touchpanel_data *pdata)
 	ts->hall_status = false;
 	ts->is_suspended = 0;
 	ts->suspend_state = TP_SPEEDUP_RESUME_COMPLETE;
-	ts->gesture_enable = 0;
+	/* with per-gesture bits, gesture mode itself stays on, as on 5.4 */
+	ts->gesture_enable = ts->black_gesture_indep_support ? 1 : 0;
 	ts->fd_enable = 0;
 	ts->fp_enable = 0;
 	ts->aiunit_game_enable = 0;
