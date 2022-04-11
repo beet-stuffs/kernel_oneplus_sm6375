@@ -840,6 +840,16 @@ static ssize_t proc_gesture_control_write(struct file *file,
 
 	mutex_lock(&ts->mutex);
 
+	/* with per-gesture bits this node only switches double tap, as on 5.4 */
+	if (ts->black_gesture_indep_support && (value == 0 || value == 1)) {
+		if (value)
+			ts->gesture_enable_indep |= (1 << DOU_TAP);
+		else
+			ts->gesture_enable_indep &= ~(1 << DOU_TAP);
+		mutex_unlock(&ts->mutex);
+		return count;
+	}
+
 	switch(value) {
 	case 0:
 	case 1:
@@ -922,7 +932,8 @@ static ssize_t proc_gesture_control_read(struct file *file, char __user *buffer,
 	}
 
 	TP_DEBUG(ts->tp_index, "double tap enable is: %d\n", ts->gesture_enable);
-	ret = snprintf(page, PAGESIZE - 1, "%d\n", ts->gesture_enable);
+	ret = snprintf(page, PAGESIZE - 1, "%d\n", ts->black_gesture_indep_support ?
+		       !!(ts->gesture_enable_indep & (1 << DOU_TAP)) : ts->gesture_enable);
 	ret = simple_read_from_buffer(buffer, count, ppos, page, strlen(page));
 
 	return ret;
@@ -963,10 +974,9 @@ static ssize_t proc_gesture_control_indep_write(struct file *file, const char __
 
 	mutex_lock(&ts->mutex);
 
-	if (ts->ts_ops->set_gesture_state) {
-		ts->gesture_enable_indep = value;
+	ts->gesture_enable_indep = value;
+	if (ts->ts_ops->set_gesture_state)
 		ts->ts_ops->set_gesture_state(ts->chip_data, value);
-	}
 
 	if (ts->sportify_aod_gesture_support &&
 		ts->is_suspended &&

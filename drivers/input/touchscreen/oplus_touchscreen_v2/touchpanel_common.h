@@ -66,6 +66,8 @@
 #define W_GESTURE		13  /* W*/
 #define FINGER_PRINTDOWN	14
 #define FRINGER_PRINTUP		15
+/* first key code of the per-gesture keys (5.4, vendor.lineage.touch) */
+#define KEY_GESTURE_START	246
 #define SINGLE_TAP		16
 #define HEART			17
 #define S_GESTURE		18 /* new project not use this gesture type*/
