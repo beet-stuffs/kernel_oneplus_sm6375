@@ -2581,7 +2581,7 @@ static int oplus_discrete_batt_get_prop(struct power_supply *psy,
 			val->intval = chip->batt_rm * 1000;
 			break;
 		case POWER_SUPPLY_PROP_CYCLE_COUNT:
-                        val->intval = chip->charger_cycle;
+                        val->intval = oplus_gauge_get_batt_cc();
                         break;
 		default:
 			rc = oplus_battery_get_property(psy, psp, val);
