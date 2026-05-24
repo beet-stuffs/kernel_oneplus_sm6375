@@ -241,7 +241,8 @@ void sde_crtc_get_mixer_resolution(struct drm_crtc *crtc, struct drm_crtc_state 
 				* virt_cstate->dnsc_blur_count) / sde_crtc->num_mixers;
 		*height = virt_cstate->dnsc_blur_cfg[0].src_height;
 	} else {
-		*width = mode->hdisplay / sde_crtc->num_mixers;
+		*width = sde_crtc->num_mixers ?
+			mode->hdisplay / sde_crtc->num_mixers : mode->hdisplay;
 		*height = mode->vdisplay;
 	}
 }
