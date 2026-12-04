@@ -1462,6 +1462,18 @@ static int kgsl_drawobj_add_memobject(struct list_head *head,
 	 KGSL_CMDLIST_IB_PREAMBLE)
 
 /* This can only accept MARKEROBJ_TYPE and CMDOBJ_TYPE */
+/*
+ * As on 5.4: copy at most one entry. The 5.4 vendor GPU driver passes the size
+ * of the whole list as the entry size, which copy_struct_from_user() rejects.
+ */
+static int copy_list_entry(void *dest, void __user *src, unsigned int ksize,
+		unsigned int usize)
+{
+	memset(dest, 0, ksize);
+
+	return copy_from_user(dest, src, min(ksize, usize)) ? -EFAULT : 0;
+}
+
 int kgsl_drawobj_cmd_add_cmdlist(struct kgsl_device *device,
 		struct kgsl_drawobj_cmd *cmdobj, void __user *ptr,
 		unsigned int size, unsigned int count)
@@ -1479,7 +1491,7 @@ int kgsl_drawobj_cmd_add_cmdlist(struct kgsl_device *device,
 		return ret;
 
 	for (i = 0; i < count; i++) {
-		if (copy_struct_from_user(&obj, sizeof(obj), ptr, size))
+		if (copy_list_entry(&obj, ptr, sizeof(obj), size))
 			return -EFAULT;
 
 		/* Sanity check the flags */
@@ -1518,7 +1530,7 @@ int kgsl_drawobj_cmd_add_memlist(struct kgsl_device *device,
 		return ret;
 
 	for (i = 0; i < count; i++) {
-		if (copy_struct_from_user(&obj, sizeof(obj), ptr, size))
+		if (copy_list_entry(&obj, ptr, sizeof(obj), size))
 			return -EFAULT;
 
 		if (!(obj.flags & KGSL_OBJLIST_MEMOBJ)) {
@@ -1596,7 +1608,7 @@ int kgsl_drawobj_sync_add_synclist(struct kgsl_device *device,
 		return -ENOMEM;
 
 	for (i = 0; i < count; i++) {
-		if (copy_struct_from_user(&syncpoint, sizeof(syncpoint), ptr, size))
+		if (copy_list_entry(&syncpoint, ptr, sizeof(syncpoint), size))
 			return -EFAULT;
 
 		sync.type = syncpoint.type;
