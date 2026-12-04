@@ -1297,6 +1297,7 @@ static const struct snd_kcontrol_new bolero_soc_controls[] = {
 #endif /* OPLUS_ARCH_EXTENDS */
 
 static const struct snd_soc_component_driver bolero = {
+	.legacy_dai_naming = 1,	/* 5.4 default */
 	.name = DRV_NAME,
 	.probe = bolero_soc_codec_probe,
 	.remove = bolero_soc_codec_remove,
