@@ -34,6 +34,11 @@
 #include <uapi/linux/msm_geni_serial.h>
 #include <linux/bootmarker_kernel.h>
 
+/* 5.4 uart ioctl numbers that userspace may still use; gone from 6.1 uapi */
+#define TIOCPMGET	0x544D
+#define TIOCPMPUT	0x544E
+#define TIOCPMACT	0x544F
+
 static bool con_enabled = IS_ENABLED(CONFIG_SERIAL_MSM_GENI_CONSOLE_DEFAULT_ENABLED);
 
 /* UART specific GENI registers */
@@ -1419,14 +1424,17 @@ static int msm_geni_serial_ioctl(struct uart_port *uport, unsigned int cmd,
 		return ret;
 
 	switch (cmd) {
+	case TIOCPMGET:	/* 5.4 userspace */
 	case MSM_GENI_SERIAL_TIOCPMGET: {
 		ret = vote_clock_on(uport);
 		break;
 	}
+	case TIOCPMPUT:	/* 5.4 userspace */
 	case MSM_GENI_SERIAL_TIOCPMPUT: {
 		ret = vote_clock_off(uport);
 		break;
 	}
+	case TIOCPMACT:	/* 5.4 userspace */
 	case MSM_GENI_SERIAL_TIOCPMACT: {
 		ret = !pm_runtime_status_suspended(uport->dev);
 		break;
