@@ -3605,6 +3605,9 @@ static int sy6974b_charger_probe(struct i2c_client *client,
 	chip->bc12_done = false;
 	chip->bc12_retried = 0;
 	chip->bc12_delay_cnt = 0;
+	/* otherwise 0, which clamps every input current limit to 100 mA */
+	chip->charger_current_pre = -1;
+	chip->pd_curr_max = SY6974B_PD_AICR_MAX_3000MA;
 
 	if (!chip->dpdm_reg && of_get_property(chip->dev->of_node,
 				"dpdm-supply", NULL)) {
