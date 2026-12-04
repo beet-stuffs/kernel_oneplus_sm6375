@@ -1,0 +1,15 @@
+/dts-v1/;
+/plugin/;
+
+#include "blair-oscar-overlay-common.dtsi"
+#include "display/oscar-21141-panel.dtsi"
+
+/ {
+	oplus,dtsi_no = <21141>;
+	oplus,pcb_range = <49 54>;
+};
+
+/* 5.4 holi-oscar-21141-*-overlay.dtsi */
+&holi_snd {
+	oplus,mbhc-check-irq-en = <1>;
+};

@@ -40,3 +40,8 @@ subdir-y += xilinx
 else
 	subdir-y += vendor
 endif
+
+# oscar: the Android build packs every dtb it finds, so build only the vendor trees.
+ifeq ($(CONFIG_ARCH_BLAIR),y)
+subdir-y := vendor
+endif

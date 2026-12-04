@@ -1,0 +1,68 @@
+/*
+ * Common part of the oscar board overlays.
+ *
+ * Bring-up: the QRD NOPMI reference board plus the IDs the bootloader matches
+ * on. So far only oscar's serial buses are described; the parts on them (panel,
+ * touch, charger, ...) are not.
+ */
+
+#include "../../qcom/blair-qrd-nopmi.dtsi"
+
+/ {
+	model = "Qualcomm Technologies, Inc. Blair QRD NOPMI";
+	compatible = "qcom,blair-qrd", "qcom,blair", "qcom,qrd";
+	qcom,msm-id = <507 0x10000>;
+	qcom,board-id = <0x1000B 0>;
+};
+
+/* Buses oscar uses that the reference board leaves off. Clocks as on 5.4. */
+
+/* NFC (pn544 @28), fuel gauge (bq27541 @55) */
+&qupv3_se0_i2c {
+	qcom,clk-freq-out = <100000>;
+	status = "ok";
+};
+
+/* touch (ili7807s or td4377) */
+&qupv3_se2_spi {
+	status = "ok";
+};
+
+/* charge pump (sc8547 @6f) */
+&qupv3_se7_i2c {
+	qcom,clk-freq-out = <400000>;
+	status = "ok";
+};
+
+/* Reference board parts that oscar does not have. */
+
+&qupv3_se8_i2c {
+	focaltech@38 {
+		status = "disabled";
+	};
+};
+
+&pm8008_8 {
+	status = "disabled";
+};
+
+&pm8008_9 {
+	status = "disabled";
+};
+
+#include "display/oscar-display.dtsi"
+#include "oscar-vibrator.dtsi"
+#include "oscar-memory.dtsi"
+#include "gpu/oscar-gpu.dtsi"
+#include "touch/oscar-tp.dtsi"
+#include "oscar-fingerprint.dtsi"
+#include "oscar-camera-ldo.dtsi"
+#include "oscar-fastrpc.dtsi"
+#include "oscar-keys.dtsi"
+#include "oscar-sensor.dtsi"
+#include "audio/holi-audio-overlay.dtsi"
+#include "audio/blair-qrd-audio.dtsi"
+#include "audio/holi-oscar-audio-overlay.dtsi"
+
+#include "oscar-bt-audio.dtsi"
+#include "oscar-video.dtsi"
