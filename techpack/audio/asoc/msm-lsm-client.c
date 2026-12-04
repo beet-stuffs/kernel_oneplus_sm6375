@@ -3,6 +3,7 @@
  * Copyright (c) 2013-2020, The Linux Foundation. All rights reserved.
  * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
+#include <linux/compat.h>
 #include <linux/init.h>
 #include <linux/err.h>
 #include <linux/module.h>
@@ -3711,6 +3712,7 @@ static int msm_asoc_lsm_probe(struct snd_soc_component *component)
 }
 
 static struct snd_soc_component_driver msm_soc_component = {
+	.legacy_dai_naming = 1,	/* 5.4 default */
 	.name		= DRV_NAME,
 	.ops		= &msm_lsm_ops,
 	.pcm_new	= msm_asoc_lsm_new,

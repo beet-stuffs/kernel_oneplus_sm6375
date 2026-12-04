@@ -1856,6 +1856,7 @@ static struct snd_soc_dai_driver aw882xx_dai[] = {
 
 #ifdef AW_KERNEL_VER_OVER_4_19_1
 static struct snd_soc_component_driver soc_codec_dev_aw882xx = {
+	.legacy_dai_naming = 1,	/* 5.4 default */
 	.probe = aw882xx_codec_probe,
 	.remove = aw882xx_codec_remove,
 };

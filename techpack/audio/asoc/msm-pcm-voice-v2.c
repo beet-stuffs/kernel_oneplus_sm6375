@@ -768,6 +768,7 @@ static int msm_pcm_voice_probe(struct snd_soc_component *component)
 }
 
 static struct snd_soc_component_driver msm_soc_component = {
+	.legacy_dai_naming = 1,	/* 5.4 default */
 	.name		= DRV_NAME,
 	.ops		= &msm_pcm_ops,
 	.pcm_new	= msm_asoc_pcm_new,

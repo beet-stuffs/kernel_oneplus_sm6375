@@ -4576,6 +4576,7 @@ static void tfa98xx_remove(struct snd_soc_component *component)
 }
 
 static struct snd_soc_component_driver soc_component_dev_tfa98xx = {
+	.legacy_dai_naming = 1,	/* 5.4 default */
 	.probe =	tfa98xx_probe,
 	.remove =	tfa98xx_remove,
 };

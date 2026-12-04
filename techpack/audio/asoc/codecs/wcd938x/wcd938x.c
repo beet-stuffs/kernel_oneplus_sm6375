@@ -4117,9 +4117,9 @@ static ssize_t wcd_codec_exist_write(struct file *p_file,
 	return 0;
 }
 
-static const struct file_operations wcd_codec_exist_operations = {
-	.read = wcd_codec_exist_read,
-	.write = wcd_codec_exist_write,
+static const struct proc_ops wcd_codec_exist_operations = {
+	.proc_read = wcd_codec_exist_read,
+	.proc_write = wcd_codec_exist_write,
 };
 #endif /* OPLUS_FEATURE_AUDIO_FTM */
 
@@ -4299,6 +4299,7 @@ static int wcd938x_soc_codec_resume(struct snd_soc_component *component)
 }
 
 static struct snd_soc_component_driver soc_codec_dev_wcd938x = {
+	.legacy_dai_naming = 1,	/* 5.4 default */
 	.name = WCD938X_DRV_NAME,
 	.probe = wcd938x_soc_codec_probe,
 	.remove = wcd938x_soc_codec_remove,

@@ -17,6 +17,8 @@
 #include <linux/of_device.h>
 #include <linux/export.h>
 #include <linux/ion.h>
+#include <linux/dma-heap.h>
+#include <linux/iosys-map.h>
 #include <ipc/apr.h>
 #include <dsp/msm_audio_ion.h>
 
@@ -251,7 +253,11 @@ static void *msm_audio_ion_map_kernel(struct dma_buf *dma_buf)
 		goto exit;
 	}
 
-	addr = dma_buf_vmap(dma_buf);
+	{
+		struct iosys_map map;
+
+		addr = dma_buf_vmap(dma_buf, &map) ? NULL : map.vaddr;
+	}
 	if (!addr) {
 		pr_err("%s: kernel mapping of dma_buf failed\n",
 		       __func__);
@@ -305,7 +311,11 @@ static int msm_audio_ion_unmap_kernel(struct dma_buf *dma_buf)
 		goto err;
 	}
 
-	dma_buf_vunmap(dma_buf, vaddr);
+	{
+		struct iosys_map map = IOSYS_MAP_INIT_VADDR(vaddr);
+
+		dma_buf_vunmap(dma_buf, &map);
+	}
 
 	rc = dma_buf_end_cpu_access(dma_buf, DMA_BIDIRECTIONAL);
 	if (rc) {
@@ -368,6 +378,22 @@ static u32 msm_audio_ion_get_smmu_sid_mode32(void)
  *
  * Returns 0 on success or error on failure
  */
+/*
+ * 5.4 allocated from ION with no flags: the system heap, uncached (holi's
+ * audio ION node is SMMU enabled). The 6.1 equivalent is a dma-buf heap.
+ */
+static struct dma_buf *msm_audio_heap_alloc(size_t len, const char *name)
+{
+	struct dma_heap *heap = dma_heap_find(name);
+	struct dma_buf *buf;
+
+	if (!heap)
+		return ERR_PTR(-ENODEV);
+	buf = dma_heap_buffer_alloc(heap, len, O_RDWR, 0);
+	dma_heap_put(heap);
+	return buf;
+}
+
 int msm_audio_ion_alloc(struct dma_buf **dma_buf, size_t bufsz,
 			dma_addr_t *paddr, size_t *plen, void **vaddr)
 {
@@ -385,10 +411,11 @@ int msm_audio_ion_alloc(struct dma_buf **dma_buf, size_t bufsz,
 
 	if (msm_audio_ion_data.smmu_enabled == true) {
 		pr_debug("%s: system heap is used\n", __func__);
-		*dma_buf = ion_alloc(bufsz, ION_HEAP(ION_SYSTEM_HEAP_ID), 0);
+		*dma_buf = msm_audio_heap_alloc(bufsz, "qcom,system-uncached");
 	} else {
 		pr_debug("%s: audio heap is used\n", __func__);
-		*dma_buf = ion_alloc(bufsz, ION_HEAP(ION_AUDIO_HEAP_ID), 0);
+		/* no audio carveout heap on 6.1 */
+		*dma_buf = msm_audio_heap_alloc(bufsz, "qcom,system-uncached");
 	}
 	if (IS_ERR_OR_NULL((void *)(*dma_buf))) {
 		if (IS_ERR((void *)(*dma_buf)))
@@ -677,7 +704,8 @@ int msm_audio_ion_mmap(struct audio_buffer *abuff,
 	page = sg_page(table->sgl);
 	if (page) {
 		pr_debug("%s: page is NOT null\n", __func__);
-		for_each_sg(table->sgl, sg, table->nents, i) {
+		/* CPU pages: nents is the IOMMU-merged DMA segment count */
+		for_each_sg(table->sgl, sg, table->orig_nents, i) {
 			unsigned long remainder = vma->vm_end - addr;
 			unsigned long len = sg->length;
 

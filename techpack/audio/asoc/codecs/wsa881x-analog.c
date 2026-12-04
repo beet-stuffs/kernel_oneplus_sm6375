@@ -1274,6 +1274,7 @@ static void wsa881x_remove(struct snd_soc_component *component)
 }
 
 static const struct snd_soc_component_driver soc_codec_dev_wsa881x = {
+	.legacy_dai_naming = 1,	/* 5.4 default */
 	.name = "",
 	.probe	= wsa881x_probe,
 	.remove	= wsa881x_remove,
@@ -1705,6 +1706,12 @@ static const struct of_device_id msm_match_table[] = {
 };
 MODULE_DEVICE_TABLE(of, msm_match_table);
 
+/* i2c remove returns void since 6.1 */
+static void wsa881x_i2c_remove_void(struct i2c_client *client)
+{
+	wsa881x_i2c_remove(client);
+}
+
 static struct i2c_driver wsa881x_codec_driver = {
 	.driver = {
 		.name = "wsa881x-i2c-codec",
@@ -1717,7 +1724,7 @@ static struct i2c_driver wsa881x_codec_driver = {
 	},
 	.id_table = wsa881x_i2c_id,
 	.probe = wsa881x_i2c_probe,
-	.remove = wsa881x_i2c_remove,
+	.remove = wsa881x_i2c_remove_void,
 };
 
 static int __init wsa881x_codec_init(void)
