@@ -220,6 +220,14 @@ config QCOM_Q6V5_MSS
 	  subsystem based on Hexagon V5. The TrustZone based system is
 	  handled by QCOM_Q6V5_PAS driver.
 
+config QCOM_SUBSYS_COMPAT
+	bool "5.4 subsystem interfaces on remoteproc"
+	depends on QCOM_Q6V5_PAS=y
+	help
+	  /sys/kernel/boot_adsp, /sys/kernel/boot_cdsp, /dev/subsys_* and the
+	  msm_subsys bus, for a vendor partition built for the 5.4 PIL/SSR
+	  framework.
+
 config QCOM_Q6V5_PAS
 	tristate "Qualcomm Hexagon v5 Peripheral Authentication Service support"
 	depends on OF && ARCH_QCOM
