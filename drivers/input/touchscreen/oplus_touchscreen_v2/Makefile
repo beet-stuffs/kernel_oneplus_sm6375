@@ -32,7 +32,7 @@ obj-$(CONFIG_TOUCHPANEL_OPLUS) += oplus_bsp_tp_comon.o
 
 oplus_bsp_tp_notify-y += touchpanel_notify/touchpanel_event_notify.o
 oplus_bsp_tp_comon-y += touchpanel_tui_support/touchpanel_tui_support.o
-obj-$(CONFIG_TOUCHPANEL_NOTIFY) += oplus_bsp_tp_notify.o
+# built from drivers/base/touchpanel_notify instead (same symbols)
 
 obj-$(CONFIG_TOUCHPANEL_SYNAPTICS) += Synaptics/
 obj-$(CONFIG_TOUCHPANEL_FOCAL) += Focal/
@@ -43,3 +43,5 @@ obj-$(CONFIG_TOUCHPANEL_SAMSUNG) += Samsung/
 obj-$(CONFIG_TOUCHPANEL_ILITEK) += ilitek/
 obj-$(CONFIG_TOUCHPANEL_JADARD) += Jadard/
 obj-$(CONFIG_TOUCHPANEL_ST) += St/
+
+obj-$(CONFIG_TOUCHPANEL_CUSTOM) += touch_custom/
