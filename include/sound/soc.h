@@ -628,6 +628,7 @@ struct snd_soc_pcm_stream {
 	unsigned int channels_min;	/* min channels */
 	unsigned int channels_max;	/* max channels */
 	unsigned int sig_bits;		/* number of bits of content */
+	const char *aif_name;		/* DAPM AIF widget name, legacy QCOM audio */
 };
 
 /* SoC audio ops */
@@ -650,6 +651,22 @@ struct snd_soc_compr_ops {
 struct snd_soc_component*
 snd_soc_rtdcom_lookup(struct snd_soc_pcm_runtime *rtd,
 		       const char *driver_name);
+
+#ifdef CONFIG_AUDIO_QGKI
+/* dai_link->no_host_mode: no PCM data passes between host and DAI */
+#define SND_SOC_DAI_LINK_NO_HOST		0x1
+
+enum snd_soc_async_ops {
+	ASYNC_DPCM_SND_SOC_OPEN = 1 << 0,
+	ASYNC_DPCM_SND_SOC_CLOSE = 1 << 1,
+	ASYNC_DPCM_SND_SOC_PREPARE = 1 << 2,
+	ASYNC_DPCM_SND_SOC_HW_PARAMS = 1 << 3,
+	ASYNC_DPCM_SND_SOC_FREE = 1 << 4,
+};
+
+void snd_soc_card_change_online_state(struct snd_soc_card *soc_card,
+				      int online);
+#endif
 
 struct snd_soc_dai_link_component {
 	const char *name;
@@ -759,6 +776,15 @@ struct snd_soc_dai_link {
 	 * CPU DAI driver stop sequence
 	 */
 	unsigned int stop_dma_first:1;
+
+#ifdef CONFIG_AUDIO_QGKI
+	/* hostless link: SND_SOC_DAI_LINK_NO_HOST */
+	unsigned int no_host_mode:2;
+	/* This DAI link can be reconfigured at runtime (Backend) */
+	unsigned int dynamic_be:1;
+	/* accepted for the 5.4 machine drivers; the ops always run in order */
+	enum snd_soc_async_ops async_ops;
+#endif
 
 #ifdef CONFIG_SND_SOC_TOPOLOGY
 	struct snd_soc_dobj dobj; /* For topology */

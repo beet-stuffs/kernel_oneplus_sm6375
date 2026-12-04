@@ -570,6 +570,23 @@ enum {
 #endif /* CONFIG_X86_X32_ABI */
 };
 
+#ifdef CONFIG_AUDIO_QGKI
+/* 32-bit 'C' and 'U' ioctls go to the driver's compat_ioctl */
+static int snd_pcm_ioctl32_compat(struct snd_pcm_substream *substream,
+				  unsigned int cmd, void __user *arg)
+{
+	if (_IOC_TYPE(cmd) != 'C' && _IOC_TYPE(cmd) != 'U')
+		return -ENOIOCTLCMD;
+	if (PCM_RUNTIME_CHECK(substream))
+		return -ENXIO;
+	if (!substream->ops->compat_ioctl) {
+		pr_err("%s: no compat_ioctl for cmd 0x%x\n", __func__, cmd);
+		return -ENOIOCTLCMD;
+	}
+	return substream->ops->compat_ioctl(substream, cmd, arg);
+}
+#endif
+
 static long snd_pcm_ioctl_compat(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	struct snd_pcm_file *pcm_file;
@@ -650,6 +667,10 @@ static long snd_pcm_ioctl_compat(struct file *file, unsigned int cmd, unsigned l
 	case SNDRV_PCM_IOCTL_CHANNEL_INFO_X32:
 		return snd_pcm_ioctl_channel_info_x32(substream, argp);
 #endif /* CONFIG_X86_X32_ABI */
+#ifdef CONFIG_AUDIO_QGKI
+	default:
+		return snd_pcm_ioctl32_compat(substream, cmd, argp);
+#endif
 	}
 
 	return -ENOIOCTLCMD;
