@@ -520,6 +520,9 @@ static struct snd_compr_ops soc_compr_ops = {
 	.ack		= soc_compr_ack,
 	.get_caps	= snd_soc_component_compr_get_caps,
 	.get_codec_caps = snd_soc_component_compr_get_codec_caps,
+#ifdef CONFIG_AUDIO_QGKI
+	.set_next_track_param = snd_soc_component_compr_set_next_track_param,
+#endif
 };
 
 /* ASoC Dynamic Compress operations */
@@ -535,6 +538,9 @@ static struct snd_compr_ops soc_compr_dyn_ops = {
 	.ack		= soc_compr_ack,
 	.get_caps	= snd_soc_component_compr_get_caps,
 	.get_codec_caps = snd_soc_component_compr_get_codec_caps,
+#ifdef CONFIG_AUDIO_QGKI
+	.set_next_track_param = snd_soc_component_compr_set_next_track_param,
+#endif
 };
 
 /**
@@ -641,8 +647,10 @@ int snd_soc_new_compress(struct snd_soc_pcm_runtime *rtd, int num)
 	}
 
 	for_each_rtd_components(rtd, i, component) {
-		if (!component->driver->compress_ops ||
-		    !component->driver->compress_ops->copy)
+		if ((!component->driver->compress_ops ||
+		     !component->driver->compress_ops->copy) &&
+		    (!component->driver->compr_ops ||
+		     !component->driver->compr_ops->copy))
 			continue;
 
 		compr->ops->copy = snd_soc_component_compr_copy;
@@ -664,6 +672,19 @@ int snd_soc_new_compress(struct snd_soc_pcm_runtime *rtd, int num)
 
 	rtd->compr = compr;
 	compr->private_data = rtd;
+
+#ifdef CONFIG_AUDIO_QGKI
+	/* the QCOM compress platform adds its controls in pcm_new */
+	for_each_rtd_components(rtd, i, component) {
+		if (component->driver->pcm_new) {
+			ret = component->driver->pcm_new(rtd);
+			if (ret < 0) {
+				pr_err("asoc: compress pcm constructor failed\n");
+				return ret;
+			}
+		}
+	}
+#endif
 
 	dev_dbg(rtd->card->dev, "Compress ASoC: %s <-> %s mapping ok\n",
 		codec_dai->name, cpu_dai->name);

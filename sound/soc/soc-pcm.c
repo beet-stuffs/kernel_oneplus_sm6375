@@ -13,6 +13,8 @@
 #include <linux/kernel.h>
 #include <linux/init.h>
 #include <linux/delay.h>
+#include <linux/dma-mapping.h>
+#include <linux/of_device.h>
 #include <linux/pinctrl/consumer.h>
 #include <linux/pm_runtime.h>
 #include <linux/slab.h>
@@ -333,6 +335,52 @@ bool snd_soc_runtime_ignore_pmdown_time(struct snd_soc_pcm_runtime *rtd)
  *
  * Sets the substream runtime hardware parameters.
  */
+#ifdef CONFIG_AUDIO_QGKI
+/* hostless DAI links: the DSP moves the data, the host only needs a token buffer */
+static const struct snd_pcm_hardware no_host_hardware = {
+	.info			= SNDRV_PCM_INFO_MMAP |
+				  SNDRV_PCM_INFO_MMAP_VALID |
+				  SNDRV_PCM_INFO_INTERLEAVED |
+				  SNDRV_PCM_INFO_PAUSE |
+				  SNDRV_PCM_INFO_RESUME,
+	.formats		= SNDRV_PCM_FMTBIT_S16_LE |
+				  SNDRV_PCM_FMTBIT_S32_LE,
+	.period_bytes_min	= PAGE_SIZE >> 2,
+	.period_bytes_max	= PAGE_SIZE >> 1,
+	.periods_min		= 2,
+	.periods_max		= 4,
+	/*
+	 * Increase the max buffer bytes as PAGE_SIZE bytes is
+	 * not enough to encompass all the scenarios sent by
+	 * userspapce.
+	 */
+	.buffer_bytes_max	= PAGE_SIZE * 4,
+};
+
+static bool soc_pcm_no_host(struct snd_soc_pcm_runtime *rtd)
+{
+	return rtd->dai_link->no_host_mode == SND_SOC_DAI_LINK_NO_HOST;
+}
+
+/* as 5.4: only these fields, rates and channels come from the DAIs */
+static void soc_pcm_set_no_host_hw(struct snd_pcm_substream *substream)
+{
+	struct snd_pcm_runtime *runtime = substream->runtime;
+	const struct snd_pcm_hardware *hw = &no_host_hardware;
+
+	if (!runtime)
+		return;
+	runtime->hw.info = hw->info;
+	runtime->hw.formats = hw->formats;
+	runtime->hw.period_bytes_min = hw->period_bytes_min;
+	runtime->hw.period_bytes_max = hw->period_bytes_max;
+	runtime->hw.periods_min = hw->periods_min;
+	runtime->hw.periods_max = hw->periods_max;
+	runtime->hw.buffer_bytes_max = hw->buffer_bytes_max;
+	runtime->hw.fifo_size = hw->fifo_size;
+}
+#endif
+
 int snd_soc_set_runtime_hwparams(struct snd_pcm_substream *substream,
 	const struct snd_pcm_hardware *hw)
 {
@@ -789,6 +837,11 @@ static int __soc_pcm_open(struct snd_soc_pcm_runtime *rtd,
 
 	snd_soc_dpcm_mutex_assert_held(rtd);
 
+#ifdef CONFIG_AUDIO_QGKI
+	if (soc_pcm_no_host(rtd))
+		soc_pcm_set_no_host_hw(substream);
+#endif
+
 	for_each_rtd_components(rtd, i, component)
 		pinctrl_pm_select_default_state(component->dev);
 
@@ -867,6 +920,13 @@ static int __soc_pcm_prepare(struct snd_soc_pcm_runtime *rtd,
 
 	snd_soc_dpcm_mutex_assert_held(rtd);
 
+#ifdef CONFIG_AUDIO_QGKI
+	/* QCOM: power the playback path up before the DSP session starts */
+	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
+		snd_soc_dapm_stream_event(rtd, SNDRV_PCM_STREAM_PLAYBACK,
+					  SND_SOC_DAPM_STREAM_START);
+#endif
+
 	ret = snd_soc_link_prepare(substream);
 	if (ret < 0)
 		goto out;
@@ -886,13 +946,33 @@ static int __soc_pcm_prepare(struct snd_soc_pcm_runtime *rtd,
 		cancel_delayed_work(&rtd->delayed_work);
 	}
 
+#ifdef CONFIG_AUDIO_QGKI
+	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
+		for_each_rtd_codec_dais(rtd, i, dai) {
+			if (snd_soc_dai_stream_active(dai,
+					SNDRV_PCM_STREAM_CAPTURE) == 1)
+				snd_soc_dapm_stream_event(rtd,
+					SNDRV_PCM_STREAM_CAPTURE,
+					SND_SOC_DAPM_STREAM_START);
+		}
+	}
+#else
 	snd_soc_dapm_stream_event(rtd, substream->stream,
 			SND_SOC_DAPM_STREAM_START);
+#endif
 
 	for_each_rtd_dais(rtd, i, dai)
 		snd_soc_dai_digital_mute(dai, 0, substream->stream);
 
 out:
+#ifdef CONFIG_AUDIO_QGKI
+	if (ret < 0 && substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
+		pr_err("%s: stop stream for codec_dai after error %d\n",
+		       __func__, ret);
+		snd_soc_dapm_stream_event(rtd, SNDRV_PCM_STREAM_PLAYBACK,
+					  SND_SOC_DAPM_STREAM_STOP);
+	}
+#endif
 	/*
 	 * Don't use soc_pcm_ret() on .prepare callback to lower error log severity
 	 *
@@ -949,8 +1029,16 @@ static int soc_pcm_hw_clean(struct snd_soc_pcm_runtime *rtd,
 			snd_soc_dai_digital_mute(dai, 1, substream->stream);
 	}
 
-	/* run the stream event */
-	snd_soc_dapm_stream_stop(rtd, substream->stream);
+	/*
+	 * run the stream event
+	 *
+	 * QCOM legacy audio: DPCM paths stay powered until close, as on 5.4
+	 * (dpcm_fe_dai_shutdown() sends the stop). The FE driver waits for the
+	 * DSP to render end-of-stream there, which needs the backend clocks.
+	 */
+	if (!IS_ENABLED(CONFIG_AUDIO_QGKI) ||
+	    !(rtd->dai_link->dynamic || rtd->dai_link->no_pcm))
+		snd_soc_dapm_stream_stop(rtd, substream->stream);
 
 	/* free any machine hw params */
 	snd_soc_link_hw_free(substream, rollback);
@@ -962,6 +1050,11 @@ static int soc_pcm_hw_clean(struct snd_soc_pcm_runtime *rtd,
 	for_each_rtd_dais(rtd, i, dai)
 		if (snd_soc_dai_stream_valid(dai, substream->stream))
 			snd_soc_dai_hw_free(dai, substream, rollback);
+
+#ifdef CONFIG_AUDIO_QGKI
+	if (soc_pcm_no_host(rtd))
+		snd_pcm_lib_free_pages(substream);
+#endif
 
 	return 0;
 }
@@ -1005,6 +1098,16 @@ static int __soc_pcm_hw_params(struct snd_soc_pcm_runtime *rtd,
 	ret = soc_pcm_params_symmetry(substream, params);
 	if (ret)
 		goto out;
+
+#ifdef CONFIG_AUDIO_QGKI
+	/* perform any hw_params fixups */
+	if (soc_pcm_no_host(rtd) && rtd->dai_link->be_hw_params_fixup) {
+		ret = rtd->dai_link->be_hw_params_fixup(rtd, params);
+		if (ret < 0)
+			dev_err(rtd->card->dev, "ASoC: fixup failed for %s\n",
+				rtd->dai_link->name);
+	}
+#endif
 
 	ret = snd_soc_link_hw_params(substream, params);
 	if (ret < 0)
@@ -1071,6 +1174,19 @@ static int __soc_pcm_hw_params(struct snd_soc_pcm_runtime *rtd,
 	}
 
 	ret = snd_soc_pcm_component_hw_params(substream, params);
+#ifdef CONFIG_AUDIO_QGKI
+	/* malloc a page for hostless IO */
+	if (ret == 0 && soc_pcm_no_host(rtd)) {
+		substream->dma_buffer.dev.type = SNDRV_DMA_TYPE_DEV;
+		substream->dma_buffer.dev.dev = rtd->dev;
+		substream->dma_buffer.dev.dev->coherent_dma_mask =
+					DMA_BIT_MASK(sizeof(dma_addr_t) * 8);
+		substream->dma_buffer.private_data = NULL;
+
+		of_dma_configure(substream->dma_buffer.dev.dev, NULL, true);
+		ret = snd_pcm_lib_malloc_pages(substream, PAGE_SIZE);
+	}
+#endif
 out:
 	if (ret < 0)
 		soc_pcm_hw_clean(rtd, substream, 1);
@@ -1175,6 +1291,18 @@ static snd_pcm_uframes_t soc_pcm_pointer(struct snd_pcm_substream *substream)
 
 	offset = snd_soc_pcm_component_pointer(substream);
 
+#ifdef CONFIG_AUDIO_QGKI
+	{
+		struct snd_soc_pcm_runtime *rtd = asoc_substream_to_rtd(substream);
+		struct snd_soc_component *component;
+		int i;
+
+		for_each_rtd_components(rtd, i, component)
+			if (component->driver->delay_blk)
+				return offset;
+	}
+#endif
+
 	/* should be called *after* snd_soc_pcm_component_pointer() */
 	snd_soc_pcm_dai_delay(substream, &cpu_delay, &codec_delay);
 	snd_soc_pcm_component_delay(substream, &cpu_delay, &codec_delay);
@@ -1209,8 +1337,16 @@ static int dpcm_be_connect(struct snd_soc_pcm_runtime *fe,
 		return -EINVAL;
 	}
 	if (fe_substream->pcm->nonatomic && !be_substream->pcm->nonatomic) {
-		dev_dbg(be->dev, "FE is nonatomic but BE is not, forcing BE as nonatomic\n");
-		be_substream->pcm->nonatomic = 1;
+		/*
+		 * The legacy Qualcomm stack shares a back end between
+		 * nonatomic (compress, MMAP) and atomic front ends. Forcing
+		 * it is permanent and locks out the atomic ones until reboot,
+		 * and its back-end triggers don't sleep (as on 5.4).
+		 */
+		if (!IS_ENABLED(CONFIG_AUDIO_QGKI)) {
+			dev_dbg(be->dev, "FE is nonatomic but BE is not, forcing BE as nonatomic\n");
+			be_substream->pcm->nonatomic = 1;
+		}
 	}
 
 	dpcm = kzalloc(sizeof(struct snd_soc_dpcm), GFP_KERNEL);
@@ -1895,6 +2031,13 @@ static int dpcm_fe_dai_shutdown(struct snd_pcm_substream *substream)
 
 	dpcm_set_fe_update_state(fe, stream, SND_SOC_DPCM_UPDATE_FE);
 
+#ifdef CONFIG_AUDIO_QGKI
+	/* QCOM: close the DSP session (FE) before its ports (BEs) */
+	dev_dbg(fe->dev, "ASoC: close FE %s\n", fe->dai_link->name);
+	__soc_pcm_close(fe, substream);
+
+	dpcm_be_dai_shutdown(fe, stream);
+#else
 	/* shutdown the BEs */
 	dpcm_be_dai_shutdown(fe, stream);
 
@@ -1902,6 +2045,7 @@ static int dpcm_fe_dai_shutdown(struct snd_pcm_substream *substream)
 
 	/* now shutdown the frontend */
 	__soc_pcm_close(fe, substream);
+#endif
 
 	/* run the stream stop event */
 	dpcm_dapm_stream_event(fe, stream, SND_SOC_DAPM_STREAM_STOP);
@@ -2411,8 +2555,11 @@ int dpcm_be_dai_prepare(struct snd_soc_pcm_runtime *fe, int stream)
 
 		if ((be->dpcm[stream].state != SND_SOC_DPCM_STATE_HW_PARAMS) &&
 		    (be->dpcm[stream].state != SND_SOC_DPCM_STATE_STOP) &&
-		    (be->dpcm[stream].state != SND_SOC_DPCM_STATE_SUSPEND) &&
-		    (be->dpcm[stream].state != SND_SOC_DPCM_STATE_PAUSED))
+#ifndef CONFIG_AUDIO_QGKI
+		    /* QCOM: a paused BE keeps its DSP port, no re-prepare */
+		    (be->dpcm[stream].state != SND_SOC_DPCM_STATE_PAUSED) &&
+#endif
+		    (be->dpcm[stream].state != SND_SOC_DPCM_STATE_SUSPEND))
 			continue;
 
 		dev_dbg(be->dev, "ASoC: prepare BE %s\n",
@@ -2759,7 +2906,15 @@ static int soc_get_playback_capture(struct snd_soc_pcm_runtime *rtd,
 		return -EINVAL;
 	}
 
-	if (rtd->dai_link->dynamic || rtd->dai_link->no_pcm) {
+	if (IS_ENABLED(CONFIG_AUDIO_QGKI) &&
+	    (rtd->dai_link->dynamic || rtd->dai_link->no_pcm)) {
+		/*
+		 * As on 5.4: the legacy machine driver's DPCM flags are taken as
+		 * they are, even if the CPU DAI lacks that direction.
+		 */
+		*playback = rtd->dai_link->dpcm_playback;
+		*capture = rtd->dai_link->dpcm_capture;
+	} else if (rtd->dai_link->dynamic || rtd->dai_link->no_pcm) {
 		int stream;
 
 		if (rtd->dai_link->dpcm_playback) {
@@ -2879,6 +3034,24 @@ static int soc_create_pcm(struct snd_pcm **pcm,
 	return 0;
 }
 
+#ifdef CONFIG_AUDIO_QGKI
+static int soc_pcm_compat_ioctl(struct snd_pcm_substream *substream,
+				unsigned int cmd, void __user *arg)
+{
+	struct snd_soc_pcm_runtime *rtd = asoc_substream_to_rtd(substream);
+	struct snd_soc_component *component;
+	int i;
+
+	/* FIXME: use 1st ioctl */
+	for_each_rtd_components(rtd, i, component)
+		if (soc_component_legacy_op(component, compat_ioctl))
+			return component->driver->ops->compat_ioctl(substream,
+								    cmd, arg);
+
+	return snd_pcm_lib_ioctl(substream, cmd, arg);
+}
+#endif
+
 /* create a new pcm */
 int soc_new_pcm(struct snd_soc_pcm_runtime *rtd, int num)
 {
@@ -2918,6 +3091,17 @@ int soc_new_pcm(struct snd_soc_pcm_runtime *rtd, int num)
 		goto out;
 	}
 
+#ifdef CONFIG_AUDIO_QGKI
+	/* setup any hostless PCMs - i.e. no host IO is performed */
+	if (rtd->dai_link->no_host_mode) {
+		if (pcm->streams[SNDRV_PCM_STREAM_PLAYBACK].substream)
+			pcm->streams[SNDRV_PCM_STREAM_PLAYBACK].substream->hw_no_buffer = 1;
+		if (pcm->streams[SNDRV_PCM_STREAM_CAPTURE].substream)
+			pcm->streams[SNDRV_PCM_STREAM_CAPTURE].substream->hw_no_buffer = 1;
+	}
+	rtd->ops.compat_ioctl = soc_pcm_compat_ioctl;
+#endif
+
 	/* ASoC PCM operations */
 	if (rtd->dai_link->dynamic) {
 		rtd->ops.open		= dpcm_fe_dai_open;
@@ -2940,17 +3124,17 @@ int soc_new_pcm(struct snd_soc_pcm_runtime *rtd, int num)
 	for_each_rtd_components(rtd, i, component) {
 		const struct snd_soc_component_driver *drv = component->driver;
 
-		if (drv->ioctl)
+		if (drv->ioctl || soc_component_legacy_op(component, ioctl))
 			rtd->ops.ioctl		= snd_soc_pcm_component_ioctl;
 		if (drv->sync_stop)
 			rtd->ops.sync_stop	= snd_soc_pcm_component_sync_stop;
-		if (drv->copy_user)
+		if (drv->copy_user || soc_component_legacy_op(component, copy_user))
 			rtd->ops.copy_user	= snd_soc_pcm_component_copy_user;
-		if (drv->page)
+		if (drv->page || soc_component_legacy_op(component, page))
 			rtd->ops.page		= snd_soc_pcm_component_page;
-		if (drv->mmap)
+		if (drv->mmap || soc_component_legacy_op(component, mmap))
 			rtd->ops.mmap		= snd_soc_pcm_component_mmap;
-		if (drv->ack)
+		if (drv->ack || soc_component_legacy_op(component, ack))
 			rtd->ops.ack            = snd_soc_pcm_component_ack;
 	}
 
