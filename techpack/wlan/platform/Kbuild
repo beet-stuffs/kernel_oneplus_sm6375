@@ -16,6 +16,22 @@ include \
 	$(WLAN_PLATFORM_ROOT)/icnss2/sun_gki_defconfig
 endif
 
+# oscar: built into the monolithic image from techpack/wlan
+ifeq ($(WLAN_BUILTIN),y)
+WLAN_PLATFORM_ROOT := $(srctree)/techpack/wlan/platform
+export WLAN_PLATFORM_ROOT
+export CONFIG_CNSS_OUT_OF_TREE := y
+export CONFIG_ICNSS2 := y
+export CONFIG_ICNSS2_QMI := y
+export CONFIG_CNSS_UTILS := y
+export CONFIG_CNSS_QMI_SVC := y
+export CONFIG_CNSS_GENL := y
+export CONFIG_WCNSS_MEM_PRE_ALLOC := y
+subdir-ccflags-y += -DCONFIG_ICNSS2=1 -DCONFIG_ICNSS2_QMI=1 -DCONFIG_CNSS_OUT_OF_TREE=1 \
+		    -DCONFIG_CNSS_UTILS=1 -DCONFIG_CNSS_QMI_SVC=1 -DCONFIG_CNSS_GENL=1 \
+		    -DCONFIG_WCNSS_MEM_PRE_ALLOC=1
+endif
+
 ifeq ($(CONFIG_CNSS_OUT_OF_TREE),y)
 KBUILD_CPPFLAGS += -DCONFIG_CNSS_OUT_OF_TREE
 endif
