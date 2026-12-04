@@ -385,10 +385,17 @@ static const struct snd_kcontrol_new rx_mix_ec0_mux =
 static const struct snd_kcontrol_new rx_mix_ec1_mux =
 	SOC_DAPM_ENUM("WSA RX_MIX EC1_Mux", rx_mix_ec1_enum);
 
+/* 6.1 has no digital_mute; 5.4 only used it for playback */
+static int wsa_macro_digital_mute_ms(struct snd_soc_dai *dai, int mute, int stream)
+{
+	return wsa_macro_digital_mute(dai, mute);
+}
+
 static struct snd_soc_dai_ops wsa_macro_dai_ops = {
 	.hw_params = wsa_macro_hw_params,
 	.get_channel_map = wsa_macro_get_channel_map,
-	.digital_mute = wsa_macro_digital_mute,
+	.mute_stream = wsa_macro_digital_mute_ms,
+	.no_capture_mute = 1,
 };
 
 static struct snd_soc_dai_driver wsa_macro_dai[] = {

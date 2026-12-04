@@ -2336,6 +2336,7 @@ static int msm_asoc_pcm_new(struct snd_soc_pcm_runtime *rtd)
 }
 
 static struct snd_soc_component_driver msm_soc_component = {
+	.legacy_dai_naming = 1,	/* 5.4 default */
 	.name		= DRV_NAME,
 	.ops            = &msm_pcm_ops,
 	.pcm_new        = msm_asoc_pcm_new,

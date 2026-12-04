@@ -1833,6 +1833,7 @@ static struct snd_soc_codec_driver soc_codec_dev_sia81xx = {
 */
 #if (LINUX_VERSION_CODE > KERNEL_VERSION(4,16,28))
 static struct snd_soc_component_driver soc_component_dev_sia81xx = {
+	.legacy_dai_naming = 1,	/* 5.4 default */
 	.probe = sia81xx_component_probe,
 	.remove = sia81xx_component_remove,
 	.controls = sia81xx_controls,
@@ -2358,6 +2359,12 @@ static const struct of_device_id si_sia81xx_i2c_match[] = {
 };
 #endif
 
+/* i2c remove returns void since 6.1 */
+static void sia81xx_i2c_remove_void(struct i2c_client *client)
+{
+	sia81xx_i2c_remove(client);
+}
+
 static struct i2c_driver si_sia81xx_i2c_driver = {
 	.driver = {
 		.name = SIA81XX_I2C_NAME,
@@ -2367,7 +2374,7 @@ static struct i2c_driver si_sia81xx_i2c_driver = {
 #endif
 	},
 	.probe		= sia81xx_i2c_probe,
-	.remove		= sia81xx_i2c_remove,
+	.remove		= sia81xx_i2c_remove_void,
 	.id_table	= si_sia81xx_i2c_id,
 };
 

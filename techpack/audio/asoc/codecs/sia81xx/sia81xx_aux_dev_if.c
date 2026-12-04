@@ -154,9 +154,9 @@ int soc_sia81xx_init(
 #endif
 		aux_dev[i].init = NULL;
 
-		codec_conf[i].dev_name = NULL;
+		codec_conf[i].dlc.name = NULL;
 		codec_conf[i].name_prefix = NULL; //dev_name_prefix;
-		codec_conf[i].of_node = dev_of_node;
+		codec_conf[i].dlc.of_node = dev_of_node;
 
 #if (LINUX_VERSION_CODE > KERNEL_VERSION(5,3,18))
 		pr_debug("[debug][%s] : aux_dev = %s \r\n", 

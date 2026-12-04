@@ -21,7 +21,8 @@ endif
 ifeq ($(CONFIG_ARCH_LAHAINA), y)
 include $(srctree)/techpack/audio/config/lahainaauto.conf
 endif
-ifeq ($(CONFIG_ARCH_HOLI), y)
+# oscar: blair on 6.1 is holi on 5.4
+ifneq ($(filter y,$(CONFIG_ARCH_HOLI) $(CONFIG_ARCH_BLAIR)),)
 include $(srctree)/techpack/audio/config/holiauto.conf
 endif
 ifeq ($(CONFIG_ARCH_SA8155), y)
@@ -41,6 +42,10 @@ USERINCLUDE     += \
 # Use LINUXINCLUDE when you must reference the include/ directory.
 # Needed to be compatible with the O= option
 LINUXINCLUDE    += \
+                -I$(srctree)/techpack/audio/include/compat \
+                -include $(srctree)/techpack/audio/include/compat/audio_compat.h \
+                -DOPLUS_ARCH_EXTENDS -DOPLUS_BUG_STABILITY \
+                -DOPLUS_FEATURE_AUDIO_FTM -DVENDOR_EDIT \
                 -I$(srctree)/techpack/audio/include/uapi \
                 -I$(srctree)/techpack/audio/include/uapi/audio \
                 -I$(srctree)/techpack/audio/include/asoc \
@@ -70,7 +75,7 @@ ifeq ($(CONFIG_ARCH_LAHAINA), y)
 LINUXINCLUDE    += \
                 -include $(srctree)/techpack/audio/config/lahainaautoconf.h
 endif
-ifeq ($(CONFIG_ARCH_HOLI), y)
+ifneq ($(filter y,$(CONFIG_ARCH_HOLI) $(CONFIG_ARCH_BLAIR)),)
 LINUXINCLUDE    += \
                 -include $(srctree)/techpack/audio/config/holiautoconf.h
 endif
