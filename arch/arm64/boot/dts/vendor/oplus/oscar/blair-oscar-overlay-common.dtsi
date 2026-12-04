@@ -66,3 +66,4 @@
 
 #include "oscar-bt-audio.dtsi"
 #include "oscar-video.dtsi"
+#include "oscar-nfc.dtsi"
