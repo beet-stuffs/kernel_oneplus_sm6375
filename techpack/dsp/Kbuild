@@ -1,3 +1,13 @@
+# oscar: only the fastrpc driver, built into the kernel (the boot files the
+# cdsp-loader would provide come from qcom_subsys_compat)
+ifeq ($(DSP_BUILTIN),y)
+DSP_ROOT := $(srctree)/$(src)
+LINUXINCLUDE += -I$(DSP_ROOT)/include/linux -I$(DSP_ROOT)/include/uapi
+ccflags-y += -DCONFIG_MSM_ADSPRPC=1
+obj-y += frpc_builtin.o
+frpc_builtin-y := dsp/adsprpc.o dsp/adsprpc_rpmsg.o
+frpc_builtin-$(CONFIG_COMPAT) += dsp/adsprpc_compat.o
+else
 # ported from Android.mk
 $(info within KBUILD file KBUILD_EXTRA_SYMBOLS = $(KBUILD_EXTRA_SYMBOLS))
 
@@ -37,3 +47,4 @@ obj-m := frpc-adsprpc.o cdsp-loader.o
 
 BOARD_VENDOR_KERNEL_MODULES += $(KERNEL_MODULES_OUT)/frpc-adsprpc.ko
 #BOARD_VENDOR_KERNEL_MODULES += $(KERNEL_MODULES_OUT)/cdsp-loader.ko
+endif
