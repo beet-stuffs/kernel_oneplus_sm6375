@@ -21,7 +21,7 @@
 
 		gf_3956 {
 			oplus,fp-id = <1>;
-			vendor-chip = <27>;
+			vendor-chip = <19>;
 			eng-menu = "-1,-1";
 			chip-name = "G_3956";
 		};
