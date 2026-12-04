@@ -27,12 +27,12 @@ endif
 endif
 
 ifeq ($(filter $(CONFIG_ARCH_KHAJE) $(CONFIG_ARCH_BLAIR) $(CONFIG_ARCH_HOLI) $(CONFIG_ARCH_MONACO), y), y)
-DATAIPADRVTOP = $(srctree)/../../vendor/qcom/opensource/dataipa/drivers/platform/msm
-LINUXINCLUDE    += -include $(srctree)/../../vendor/qcom/opensource/dataipa/config/dataipa_vendor_ipav4.h
-include $(srctree)/../../vendor/qcom/opensource/dataipa/config/dataipa_GKI_ipav4.conf
+DATAIPADRVTOP = $(srctree)/techpack/dataipa/drivers/platform/msm
+LINUXINCLUDE    += -include $(srctree)/techpack/dataipa/config/dataipa_vendor_ipav4.h
+include $(srctree)/techpack/dataipa/config/dataipa_GKI_ipav4.conf
 ifeq ($(CONFIG_LOCALVERSION), "-gki-consolidate")
-include $(srctree)/../../vendor/qcom/opensource/dataipa/config/dataipa_GKI_consolidate.conf
-LINUXINCLUDE    += -include $(srctree)/../../vendor/qcom/opensource/dataipa/config/dataipa_debug.h
+include $(srctree)/techpack/dataipa/config/dataipa_GKI_consolidate.conf
+LINUXINCLUDE    += -include $(srctree)/techpack/dataipa/config/dataipa_debug.h
 endif
 endif
 
@@ -65,6 +65,7 @@ endif
 endif
 
 ifneq (,$(filter $(CONFIG_IPA3) $(CONFIG_GSI),y m))
+LINUXINCLUDE += -I$(srctree)/techpack/dataipa/rmnet_mem
 LINUXINCLUDE += -I$(DATAIPADRVTOP)/include
 LINUXINCLUDE += -I$(DATAIPADRVTOP)/include/linux
 LINUXINCLUDE += -I$(DATAIPADRVTOP)/include/uapi
