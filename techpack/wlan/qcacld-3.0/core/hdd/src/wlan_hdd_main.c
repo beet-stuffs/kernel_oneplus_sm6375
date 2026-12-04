@@ -266,7 +266,9 @@
 
 int wlan_start_ret_val;
 static DECLARE_COMPLETION(wlan_start_comp);
-static qdf_atomic_t wlan_hdd_state_fops_ref;
+static __maybe_unused qdf_atomic_t wlan_hdd_state_fops_ref;
+/* built in: loaded by the first "ON" on /dev/wlan, or by boot_wlan */
+static bool hdd_loaded;
 #ifndef MODULE
 static struct gwlan_loader *wlan_loader;
 static ssize_t wlan_boot_cb(struct kobject *kobj,
@@ -17878,6 +17880,14 @@ static ssize_t wlan_hdd_state_ctrl_param_write(struct file *filp,
 		goto exit;
 	}
 
+#ifndef MODULE
+	/* the 5.4 vendor partition only writes to /dev/wlan, so load here */
+	if (!hdd_loaded && hdd_driver_load()) {
+		pr_err("%s: Failed to init hdd module\n", __func__);
+		goto exit;
+	}
+#endif
+
 	if (!cds_is_driver_loaded() || cds_is_driver_recovering()) {
 		rc = wait_for_completion_timeout(&wlan_start_comp,
 				msecs_to_jiffies(HDD_WLAN_START_WAIT_TIME));
@@ -18934,7 +18944,11 @@ int hdd_driver_load(void)
 		goto pld_deinit;
 	}
 
+	errno = 0;
+#ifdef MODULE
+	/* built in, /dev/wlan already exists: it is what triggers the load */
 	errno = wlan_hdd_state_ctrl_param_create();
+#endif
 	if (errno) {
 		hdd_err("Failed to create ctrl param; errno:%d", errno);
 		goto unregister_driver;
@@ -18942,6 +18956,7 @@ int hdd_driver_load(void)
 
 	hdd_debug("%s: driver loaded", WLAN_MODULE_NAME);
 	hdd_place_marker(NULL, "DRIVER LOADED", NULL);
+	hdd_loaded = true;
 
 	return 0;
 
@@ -18958,9 +18973,14 @@ pld_deinit:
 	pld_deinit();
 
 	hdd_start_complete(errno);
-	/* Wait for any ref taken on /dev/wlan to be released */
+#ifdef MODULE
+	/*
+	 * Wait for any ref taken on /dev/wlan to be released. Built in, the
+	 * load runs from a write to /dev/wlan, which holds one itself.
+	 */
 	while (qdf_atomic_read(&wlan_hdd_state_fops_ref))
 		;
+#endif
 wakelock_destroy:
 	qdf_wake_lock_destroy(&wlan_wake_lock);
 comp_deinit:
@@ -19039,6 +19059,7 @@ void hdd_driver_unload(void)
 	osif_driver_sync_trans_stop(driver_sync);
 
 	wlan_hdd_state_ctrl_param_destroy();
+	hdd_loaded = false;
 
 	/* trigger SoC remove */
 	wlan_hdd_unregister_driver();
@@ -19094,7 +19115,7 @@ static ssize_t wlan_boot_cb(struct kobject *kobj,
 			    size_t count)
 {
 
-	if (wlan_loader->loaded_state) {
+	if (wlan_loader->loaded_state || hdd_loaded) {
 		hdd_err("wlan driver already initialized");
 		return -EALREADY;
 	}
@@ -19231,6 +19252,11 @@ static int __init hdd_module_init(void)
 	ret = wlan_init_sysfs();
 	if (ret)
 		hdd_err("Failed to create sysfs entry");
+
+	/* as on 5.4: /dev/wlan from boot */
+	ret = wlan_hdd_state_ctrl_param_create();
+	if (ret)
+		pr_err("wlan_hdd_state_create:%x\n", ret);
 
 	return ret;
 }
