@@ -3,7 +3,7 @@
 KDIR := $(TOP)/kernel_platform/common
 
 ifeq ($(KGSL_PATH),)
-KGSL_PATH=$(src)
+KGSL_PATH=$(if $(KGSL_BUILTIN),$(srctree)/)$(src)
 endif
 
 # If we're not GVM and not in an Android tree, select KGSL config
@@ -43,6 +43,10 @@ endif
 ifeq ($(CONFIG_ARCH_MONACO), y)
 	include $(KGSL_PATH)/config/gki_monaco.conf
 endif
+ifeq ($(KGSL_BUILTIN),y)
+	CONFIG_QCOM_KGSL = y
+endif
+
 ifeq ($(CONFIG_ARCH_LEMANS), y)
 	include $(KGSL_PATH)/config/gki_lemans.conf
 endif
