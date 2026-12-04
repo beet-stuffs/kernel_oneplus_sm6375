@@ -139,3 +139,10 @@ config QCOM_DMABUF_HEAPS_SC_TCM
 	  registered to this heap during the initialization.
 	  If in doubt, say N here.
 
+config QCOM_ION_COMPAT
+	tristate "/dev/ion compatibility for vendor blobs built for msm ION"
+	depends on QCOM_DMABUF_HEAPS
+	help
+	  Provides the ioctl interface of the 5.4 msm ION driver on top of the
+	  Qualcomm dma-buf heaps, for a vendor partition whose libion cannot use
+	  dma-buf heaps.
