@@ -3189,9 +3189,7 @@ static int __init discrete_charger_init(void)
 	adapter_ic_init();
 	bq27541_driver_init();
 	cw2217_init();
-#ifdef CONFIG_OPLUS_SM6375R_CHARGER
-	sm5602_driver_init();
-#endif
+	/* sm5602, ra9530: not on oscar, not built */
 	rk826_subsys_init();
 	op10_subsys_init();
 	rt5125_subsys_init();
@@ -3202,9 +3200,6 @@ static int __init discrete_charger_init(void)
 	sy6970_charger_init();
 	sgm41511_charger_init();
 	sgm41512_charger_init();
-#ifdef CONFIG_OPLUS_SM6375R_CHARGER
-	ra9530_driver_init();
-#endif
 	mp2650_driver_init();
 	sgm7220_i2c_init();
 
@@ -3226,9 +3221,6 @@ static void __exit discrete_charger_exit(void)
 	mp2650_driver_exit();
 	sy6970_charger_exit();
 	sc6607_charger_exit();
-#ifdef CONFIG_OPLUS_SM6375R_CHARGER
-	ra9530_driver_exit();
-#endif
 	sgm41512_charger_exit();
 	sgm41511_charger_exit();
 	sy6974b_charger_exit();
@@ -3237,9 +3229,6 @@ static void __exit discrete_charger_exit(void)
 	rt5125_subsys_exit();
 	op10_subsys_exit();
 	rk826_subsys_exit();
-#ifdef CONFIG_OPLUS_SM6375R_CHARGER
-	sm5602_driver_exit();
-#endif
 	bq27541_driver_exit();
 	cw2217_exit();
 	adapter_ic_exit();

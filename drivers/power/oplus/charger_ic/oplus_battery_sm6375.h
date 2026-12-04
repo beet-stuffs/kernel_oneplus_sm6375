@@ -19,13 +19,13 @@
 #include <linux/qti_power_supply.h>
 #include <linux/version.h>
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0))
-#include "../../supply/qcom/storm-watch.h"
-#include "../../supply/qcom/battery.h"
+#include <../drivers/power/supply/qcom/storm-watch.h>
+#include <../drivers/power/supply/qcom/battery.h>
 #include "../pd_ext/inc/tcpci.h"
 #include "../pd_ext/inc/tcpm.h"
 #elif (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0))
-#include "../../../../../kernel_platform/msm-kernel/drivers/power/supply/qcom/storm-watch.h"
-#include "../../../../../kernel_platform/msm-kernel/drivers/power/supply/qcom/battery.h"
+#include "../../supply/qcom/storm-watch.h"
+#include "../../supply/qcom/battery.h"
 #include "../pd_ext/inc/tcpci.h"
 #include "../pd_ext/inc/tcpm.h"
 #include "../pd_ext/inc/tcpm_pd.h"
