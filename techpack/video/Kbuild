@@ -1,7 +1,15 @@
 # SPDX-License-Identifier: GPL-2.0-only
 
+# built into the kernel (techpack/video) instead of msm_video.ko
+ifeq ($(VIDEO_BUILTIN),y)
+VIDEO_ROOT := $(srctree)/$(src)
+endif
+
+# blair has no mmrm node, so use the mmrm header stubs there
 ifneq ($(CONFIG_ARCH_MONACO), y)
+ifneq ($(CONFIG_ARCH_BLAIR), y)
 KBUILD_CPPFLAGS += -DCONFIG_MSM_MMRM=1
+endif
 endif
 
 ifeq ($(CONFIG_ARCH_WAIPIO), y)
@@ -65,7 +73,11 @@ LINUXINCLUDE    += -I$(VIDEO_ROOT)/driver/vidc/inc \
 USERINCLUDE     += -I$(VIDEO_ROOT)/include/uapi/vidc/media \
                    -I$(VIDEO_ROOT)/include/uapi/vidc
 
+ifeq ($(VIDEO_BUILTIN),y)
+obj-y += msm_video.o
+else
 obj-m += msm_video.o
+endif
 
 ifeq ($(CONFIG_MSM_VIDC_WAIPIO), y)
 msm_video-objs += driver/platform/waipio/src/msm_vidc_waipio.o
