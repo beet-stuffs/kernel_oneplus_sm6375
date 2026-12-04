@@ -16,6 +16,8 @@ obj-y += wlan/platform/
 obj-y += wlan/qcacld-3.0/
 export BT_BUILTIN := y
 obj-y += bt/
+export NFC_BUILTIN := y
+obj-y += nfc/
 # stock 6.1 msm_video (hardware video codec)
 export VIDEO_BUILTIN := y
 obj-y += video/
