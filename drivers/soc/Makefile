@@ -54,4 +54,6 @@ obj-$(CONFIG_OPLUS_DEVICE_IFNO)  +=  oplus/device_info/
 obj-y += oplus/dft/
 
 obj-y += oplus/storage/
+# sensor list for the DSP
+obj-y += oplus/sensor/
 
