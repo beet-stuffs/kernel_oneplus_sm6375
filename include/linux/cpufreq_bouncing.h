@@ -1,1 +1,1 @@
-../../../../vendor/oplus/kernel/cpu/cpufreq_bouncing/cpufreq_bouncing.h
+../../kernel/oplus_cpu/cpufreq_bouncing/cpufreq_bouncing.h

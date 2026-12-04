@@ -1,1 +1,1 @@
-../../../../vendor/oplus/kernel/cpu/oplus_omrg/oplus_omrg.h
+../../kernel/oplus_cpu/oplus_omrg/oplus_omrg.h

@@ -1,1 +1,1 @@
-../../../../../../vendor/oplus/kernel/dft/include/olc.h
+../../../../drivers/soc/oplus/dft/include/olc.h

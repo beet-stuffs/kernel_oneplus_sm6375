@@ -1,1 +1,1 @@
-../../../../../vendor/oplus/kernel/touchpanel/touchpanel_notify/touchpanel_event_notify.h
+../../../drivers/base/touchpanel_notify/touchpanel_event_notify.h
