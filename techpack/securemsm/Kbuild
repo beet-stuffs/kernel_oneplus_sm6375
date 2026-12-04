@@ -1,3 +1,16 @@
+# oscar: qseecom and smcinvoke, built into the kernel
+ifeq ($(SSG_BUILTIN),y)
+SSG_MODULE_ROOT := $(srctree)/$(src)
+LINUXINCLUDE += -I$(SSG_MODULE_ROOT)/ -I$(SSG_MODULE_ROOT)/linux/ \
+		-I$(SSG_MODULE_ROOT)/include/linux/ -I$(SSG_MODULE_ROOT)/include/uapi/ \
+		-I$(SSG_MODULE_ROOT)/include/uapi/linux/ \
+		-include $(SSG_MODULE_ROOT)/config/sec-kernel_defconfig_qseecom.h
+obj-y += qseecom_builtin.o
+qseecom_builtin-y := qseecom/qseecom.o
+LINUXINCLUDE += -include $(SSG_MODULE_ROOT)/config/sec-kernel_defconfig_smcinvoke.h
+obj-y += smcinvoke_builtin.o
+smcinvoke_builtin-y := smcinvoke/smcinvoke_kernel.o smcinvoke/smcinvoke.o
+else
 LINUXINCLUDE += -I$(SSG_MODULE_ROOT)/ \
                 -I$(SSG_MODULE_ROOT)/linux/ \
                 -I$(SSG_MODULE_ROOT)/include/linux/ \
@@ -55,4 +68,5 @@ ifneq (, $(filter y, $(ARCH_QTI_VM) $(CONFIG_ARCH_PINEAPPLE) $(CONFIG_ARCH_SUN))
     else
     smmu_proxy_dlkm-objs += smmu-proxy/qti-smmu-proxy-tvm.o
     endif
+endif
 endif
