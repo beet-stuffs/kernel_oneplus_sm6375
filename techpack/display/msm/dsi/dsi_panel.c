@@ -81,6 +81,8 @@ extern int (*tp_gesture_enable_notifier)(unsigned int tp_index);
 extern int shutdown_flag;
 static bool is_pd_with_guesture = false;
 static int panel_esd_check_failed = 0;
+/* oscar: bias and supplies left on at screen off for touch gestures */
+static bool oscar_kept_powered;
 static int tp_irq = 0;
 int dsi_cmd_set_type_status = 0;
 
@@ -340,6 +342,21 @@ static int dsi_panel_trigger_esd_attack(struct dsi_panel *panel)
 }
 
 /* #ifdef OPLUS_FEATURE_DISPLAY */
+/*
+ * oscar (OnePlus Nord CE 2 Lite): LCD panels fed by the SM5109C bias chip.
+ * Sequencing below follows oscar's 5.4 display driver.
+ */
+static bool dsi_panel_is_oscar_td4377(struct dsi_panel *panel)
+{
+	return !strcmp(panel->name, "jdi td4377 21707 fhd plus mipi panel with DSC");
+}
+
+static bool dsi_panel_is_oscar(struct dsi_panel *panel)
+{
+	return dsi_panel_is_oscar_td4377(panel) ||
+		!strcmp(panel->name, "dsjm ili7807s 21707 fhd plus mipi panel with DSC");
+}
+
 static int dsi_panel_tp_reset_config(struct dsi_panel *panel, bool enable)
 {
 	int rc = 0;
@@ -497,10 +514,11 @@ static int dsi_panel_set_pinctrl_state(struct dsi_panel *panel, bool enable)
 static int dsi_panel_power_on(struct dsi_panel *panel)
 {
 	int rc = 0;
+	bool kept_powered;
 
 
 /*#ifdef OPLUS_FEATURE_TP_BASIC*/
-	if (!strcmp(panel->name, "td4377 video mode dsi fhd 1080 panel")) {
+	if (!strcmp(panel->name, "td4377 video mode dsi fhd 1080 panel") || dsi_panel_is_oscar_td4377(panel)) {
 		OPLUS_PANEL_EVENT_NOTIFY(0, DRM_PANEL_EVENT_BLANK, 0x00)
 	}
 /*#endif OPLUS_FEATURE_TP_BASIC*/
@@ -510,7 +528,12 @@ static int dsi_panel_power_on(struct dsi_panel *panel)
 	oplus_panel_gpio_pre_on(panel);
 #endif /* OPLUS_FEATURE_DISPLAY */
 
-	rc = dsi_pwr_enable_regulator(&panel->power_info, true);
+	/* regulator enables are counted: do not enable what is still held */
+	kept_powered = dsi_panel_is_oscar(panel) && oscar_kept_powered;
+	if (kept_powered)
+		oscar_kept_powered = false;
+	else
+		rc = dsi_pwr_enable_regulator(&panel->power_info, true);
 	if (rc) {
 		DSI_ERR("[%s] failed to enable vregs, rc=%d\n",
 				panel->name, rc);
@@ -535,6 +558,15 @@ static int dsi_panel_power_on(struct dsi_panel *panel)
 		goto error_disable_vregs;
 	}
 
+	if (dsi_panel_is_oscar(panel)) {
+		if (dsi_panel_is_oscar_td4377(panel))
+			dsi_panel_tp_reset_config(panel, true);
+		if (!kept_powered) {
+			lcd_bias_set_vspn(1, 0, 5500);
+			mdelay(3);
+		}
+	}
+
 #ifdef OPLUS_FEATURE_DISPLAY
 	oplus_panel_gpio_on(panel);
 	if (strcmp(panel->name, "AC052 P 3 A0003 dsc cmd mode panel")
@@ -548,7 +580,7 @@ static int dsi_panel_power_on(struct dsi_panel *panel)
 	}
 	oplus_pwm_set_power_on(panel);
 /*#ifdef OPLUS_FEATURE_TP_BASIC*/
-	if (!strcmp(panel->name, "nt36672c video mode dsi fhd 1080 panel") \
+	if (dsi_panel_is_oscar(panel) || !strcmp(panel->name, "nt36672c video mode dsi fhd 1080 panel") \
 		|| !strcmp(panel->name, "td4377 video mode dsi fhd 1080 panel")) {
 		DSI_INFO("[%s][TP] notify touch driver to pull up cs gpio.\n", __func__);
 		OPLUS_PANEL_EVENT_NOTIFY(0, DRM_PANEL_EVENT_FOR_TOUCH, 0x19); //LCD_CTL_CS_ON
@@ -563,7 +595,7 @@ static int dsi_panel_power_on(struct dsi_panel *panel)
 	}
 
 /*#ifdef OPLUS_FEATURE_TP_BASIC*/
-	if (!strcmp(panel->name, "nt36672c video mode dsi fhd 1080 panel") \
+	if (dsi_panel_is_oscar(panel) || !strcmp(panel->name, "nt36672c video mode dsi fhd 1080 panel") \
 		|| !strcmp(panel->name, "td4377 video mode dsi fhd 1080 panel")) {
 		DSI_INFO("[%s][TP] notify touch driver to load tp firmware.\n", __func__);
 		OPLUS_PANEL_EVENT_NOTIFY(0, DRM_PANEL_EVENT_FOR_TOUCH, 0x10); //LCD_CTL_TP_LOAD_FW
@@ -591,9 +623,10 @@ exit:
 static int dsi_panel_power_off(struct dsi_panel *panel)
 {
 	int rc = 0;
+	bool keep_powered = false;
 
 /*#ifdef OPLUS_FEATURE_TP_BASIC*/
-	if (!strcmp(panel->name, "nt36672c video mode dsi fhd 1080 panel") \
+	if (dsi_panel_is_oscar(panel) || !strcmp(panel->name, "nt36672c video mode dsi fhd 1080 panel") \
 		|| !strcmp(panel->name, "td4377 video mode dsi fhd 1080 panel")) {
 		panel_esd_check_failed = atomic_read(&(panel->esd_recovery_pending));
 		if(tp_gesture_enable_notifier && tp_gesture_enable_notifier(0)) {
@@ -609,6 +642,8 @@ static int dsi_panel_power_off(struct dsi_panel *panel)
 			DSI_INFO("[%s][TP] notify touch driver to pull down cs gpio.\n", __func__);
 			OPLUS_PANEL_EVENT_NOTIFY(0, DRM_PANEL_EVENT_FOR_TOUCH, 0x1A); //LCD_CTL_CS_OFF
 		}
+		keep_powered = dsi_panel_is_oscar(panel) && is_pd_with_guesture &&
+			(1 != shutdown_flag) && !panel_esd_check_failed;
 	}
 /*#endif OPLUS_FEATURE_TP_BASIC*/
 
@@ -677,6 +712,16 @@ static int dsi_panel_power_off(struct dsi_panel *panel)
 		}
 	}
 /*#endif OPLUS_FEATURE_TP_BASIC*/
+	if (dsi_panel_is_oscar(panel) && !keep_powered) {
+		mdelay(2);
+		if (dsi_panel_is_oscar_td4377(panel)) {
+			dsi_panel_tp_reset_config(panel, false);
+			mdelay(5);
+		}
+		lcd_bias_set_vspn(0, 1, 5500);
+		mdelay(15);
+	}
+
 	if (gpio_is_valid(panel->reset_config.lcd_mode_sel_gpio))
 		gpio_set_value_cansleep(panel->reset_config.lcd_mode_sel_gpio, 0);
 
@@ -707,6 +752,9 @@ static int dsi_panel_power_off(struct dsi_panel *panel)
 				DSI_ERR("[%s] failed to enable vregs, rc=%d\n",
 						panel->name, rc);
 		}
+	} else if (keep_powered) {
+		oscar_kept_powered = true;
+		DSI_INFO("[%s][TP] gesture enabled, supplies stay on\n", __func__);
 	} else {
 /*#endif OPLUS_FEATURE_TP_BASIC*/
 		rc = dsi_pwr_enable_regulator(&panel->power_info, false);
@@ -1835,6 +1883,8 @@ static int dsi_panel_parse_dyn_clk_list(struct dsi_display_mode *mode,
 	bit_clk_list->count = utils->count_u32_elems(utils->data, "qcom,dsi-dyn-clk-list");
 	if (bit_clk_list->count < 1 || bit_clk_list->count > 100) {
 		DSI_ERR("invalid number of bit clock values, must be between 1 and 100\n");
+		/* callers size allocations from this, do not leave the error code in it */
+		bit_clk_list->count = 0;
 		return -EINVAL;
 	}
 
@@ -6445,6 +6495,8 @@ int dsi_panel_disable(struct dsi_panel *panel)
 			panel->power_mode == SDE_MODE_DPMS_LP2))
 			dsi_pwr_panel_regulator_mode_set(&panel->power_info,
 				"ibb", REGULATOR_MODE_STANDBY);
+		if (dsi_panel_is_oscar(panel) && !dsi_panel_is_oscar_td4377(panel))
+			usleep_range(18000, 18100);
 		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_OFF);
 		if (rc) {
 			/*
@@ -6490,8 +6542,10 @@ int dsi_panel_unprepare(struct dsi_panel *panel)
 
 /*#ifdef OPLUS_FEATURE_TP_BASIC*/
 	if (!strcmp(panel->name, "nt36672c video mode dsi fhd 1080 panel") \
-		|| !strcmp(panel->name, "td4377 video mode dsi fhd 1080 panel")) {
-		if ((tp_gesture_enable_notifier && (1 != tp_gesture_enable_notifier(0))) || (1 == shutdown_flag)) {
+		|| !strcmp(panel->name, "td4377 video mode dsi fhd 1080 panel")
+		|| dsi_panel_is_oscar(panel)) {
+		if ((tp_gesture_enable_notifier && (1 != tp_gesture_enable_notifier(0))) || (1 == shutdown_flag)
+			|| (dsi_panel_is_oscar(panel) && !tp_gesture_enable_notifier)) {
 			DSI_INFO("[%s][TP] tp gesture is disable, notify touch driver to set reset 0\n", __func__);
 			OPLUS_PANEL_EVENT_NOTIFY(0, DRM_PANEL_EVENT_FOR_TOUCH, 0x12); //LCD_CTL_RST_OFF
 			usleep_range(2000, 3000);

@@ -3502,7 +3502,11 @@ static int _sde_crtc_set_dest_scaler(struct sde_crtc *sde_crtc,
 		return 0;
 	}
 
-	if (copy_from_user(&ds_data, usr_ptr, sizeof(ds_data))) {
+	/* oscar: its 5.4-era composer has room for two destination scalers, not four */
+	BUILD_BUG_ON(offsetof(struct sde_drm_dest_scaler_data, ds_cfg[2]) != 56);
+	memset(&ds_data, 0, sizeof(ds_data));
+	if (copy_from_user(&ds_data, usr_ptr,
+			offsetof(struct sde_drm_dest_scaler_data, ds_cfg[2]))) {
 		SDE_ERROR("%s:failed to copy dest scaler data from user\n",
 			sde_crtc->name);
 		return -EINVAL;
@@ -3514,7 +3518,7 @@ static int _sde_crtc_set_dest_scaler(struct sde_crtc *sde_crtc,
 		return 0;
 	}
 
-	if (count > SDE_MAX_DS_COUNT) {
+	if (count < 0 || count > 2) {
 		SDE_ERROR("%s: invalid config: num_ds(%d) max(%d)\n",
 			sde_crtc->name, count, SDE_MAX_DS_COUNT);
 		SDE_EVT32(DRMID(&sde_crtc->base), count, SDE_EVTLOG_ERROR);
@@ -3535,8 +3539,9 @@ static int _sde_crtc_set_dest_scaler(struct sde_crtc *sde_crtc,
 			scaler_v2_usr =
 			(void __user *)((uintptr_t)ds_cfg_usr->scaler_cfg);
 
+			/* oscar: 5.4 size, see _sde_plane_set_scaler_v2() */
 			if (copy_from_user(&scaler_v2, scaler_v2_usr,
-					sizeof(scaler_v2))) {
+					offsetof(struct sde_drm_scaler_v2, de_lpf_flags))) {
 				SDE_ERROR("%s:scaler: copy from user failed\n",
 					sde_crtc->name);
 				return -EINVAL;

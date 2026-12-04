@@ -1368,6 +1368,50 @@ static int _sde_cp_cache_range_property(struct drm_crtc *crtc,
 	return ret;
 }
 
+/*
+ * oscar: its 5.4-era composer sends the six-zone and rounded-corner blobs
+ * without the fields appended since. A wrong length fails the whole commit, so
+ * hand the driver a copy at the current size with the new fields zeroed. The
+ * new six-zone fields are only read by the v2 hardware path (blair is v1.7).
+ * A zero rounded-corner mask size is taken as the panel size in sde_hw_rc.c.
+ */
+static struct drm_property_blob *_sde_cp_widen_legacy_blob(struct drm_crtc *crtc,
+		struct sde_cp_node *prop_node, struct drm_property_blob *blob)
+{
+	struct drm_property_blob *wide;
+	size_t old_size, copy_size;
+
+	/* six-zone: the old struct's tail padding is where the new fields start */
+	BUILD_BUG_ON(offsetof(struct drm_msm_sixzone, sat_adjust_p0) != 3100);
+	BUILD_BUG_ON(offsetof(struct drm_msm_rc_mask_cfg, height) != 21848);
+
+	if (prop_node->feature == SDE_CP_CRTC_DSPP_SIXZONE) {
+		old_size = 3104;
+		copy_size = offsetof(struct drm_msm_sixzone, sat_adjust_p0);
+	} else if (prop_node->feature == SDE_CP_CRTC_DSPP_RC_MASK) {
+		old_size = 21848;
+		copy_size = offsetof(struct drm_msm_rc_mask_cfg, height);
+	} else {
+		return blob;
+	}
+
+	if (blob->length != old_size)
+		return blob;
+
+	wide = drm_property_create_blob(crtc->dev, prop_node->prop_blob_sz, NULL);
+	if (IS_ERR(wide)) {
+		DRM_ERROR("failed to widen blob for feature %d\n",
+			prop_node->feature);
+		return blob;
+	}
+
+	memset(wide->data, 0, wide->length);
+	memcpy(wide->data, blob->data, copy_size);
+
+	drm_property_blob_put(blob);
+	return wide;
+}
+
 static int _sde_cp_crtc_cache_blob_property(struct drm_crtc *crtc,
 					       struct sde_cp_node *prop_node,
 					       uint64_t val)
@@ -1392,6 +1436,7 @@ static int _sde_cp_crtc_cache_blob_property(struct drm_crtc *crtc,
 		DRM_ERROR("invalid blob id %lld feature %d\n", val, prop_node->feature);
 		return -EINVAL;
 	}
+	blob = _sde_cp_widen_legacy_blob(crtc, prop_node, blob);
 	if (blob->length != prop_node->prop_blob_sz) {
 		DRM_ERROR("invalid blob len %zd exp %d feature %d\n",
 		    blob->length, prop_node->prop_blob_sz, prop_node->feature);

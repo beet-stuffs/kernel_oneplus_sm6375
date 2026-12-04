@@ -2,6 +2,12 @@
 
 KDIR := $(TOP)/kernel_platform/msm-kernel
 
+ifeq ($(DISPLAY_BUILTIN),y)
+DISPLAY_ROOT := $(srctree)/techpack/display
+KERNEL_SRC := $(srctree)
+KERNEL_ROOT := $(srctree)
+endif
+
 ifeq ($(CONFIG_ARCH_WAIPIO), y)
 ifeq ($(CONFIG_ARCH_QTI_VM), y)
 	include $(DISPLAY_ROOT)/config/gki_waipiodisptui.conf
@@ -100,6 +106,12 @@ CDEFINES +=	-DANI_LITTLE_BYTE_ENDIAN \
 
 KBUILD_CPPFLAGS += $(CDEFINES)
 
+ifeq ($(DISPLAY_BUILTIN),y)
+# built against a newer clang than the module build: warnings stay visible but
+# do not stop the build
+KBUILD_CPPFLAGS := $(filter-out -Werror,$(KBUILD_CPPFLAGS))
+endif
+
 ccflags-y += $(LINUX_INC)
 
 ifeq ($(call cc-option-yn, -Wmaybe-uninitialized),y)
@@ -122,7 +134,11 @@ CDEFINES += -DMULTI_IF_NAME=\"$(CHIP_NAME)\"
 endif
 
 ######### CONFIG_DRM_MSM ########
+ifeq ($(DISPLAY_BUILTIN),y)
+obj-y += msm_drm.o
+else
 obj-m += msm_drm.o
+endif
 
 msm_drm-$(CONFIG_HDCP_QSEECOM) := ../hdcp/msm_hdcp.o \
 				  dp/dp_hdcp2p2.o \
