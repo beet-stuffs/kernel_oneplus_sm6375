@@ -1,7 +1,4 @@
-obj-m += rmnet_mem.o
-
+# page pool used by the IPA data path (from datarmnet-ext/mem)
+obj-y += rmnet_mem.o
+rmnet_mem-y := rmnet_mem_main.o rmnet_mem_nl.o rmnet_mem_pool.o
 ccflags-y := $(call cc-option,-Wno-misleading-indentation)
-        rmnet_mem-y := \
-        rmnet_mem_main.o \
-        rmnet_mem_nl.o \
-	rmnet_mem_pool.o
