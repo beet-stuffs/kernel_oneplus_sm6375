@@ -1115,7 +1115,8 @@ exit:
 
 static struct kobject *get_module_kobj(struct device *dev)
 {
-	if (!dev)
+	/* A built-in driver has no module, so there is no module kobject. */
+	if (!dev || !dev->driver->owner)
 		return NULL;
 	return &dev->driver->owner->mkobj.kobj;
 }
