@@ -4332,7 +4332,14 @@ static inline void _sde_plane_set_scaler_v2(struct sde_plane *psde,
 		goto end;
 	}
 
-	if (copy_from_user(&scale_v2, usr, sizeof(scale_v2))) {
+	/*
+	 * oscar: its 5.4-era composer passes the struct without the fields
+	 * appended since (de_lpf_flags onwards). Read the old size only.
+	 */
+	BUILD_BUG_ON(offsetof(struct sde_drm_scaler_v2, de_lpf_flags) != 424);
+	memset(&scale_v2, 0, sizeof(scale_v2));
+	if (copy_from_user(&scale_v2, usr,
+			offsetof(struct sde_drm_scaler_v2, de_lpf_flags))) {
 		SDE_ERROR_PLANE(psde, "failed to copy scale data\n");
 		return;
 	}

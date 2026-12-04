@@ -212,8 +212,9 @@ static int sde_hw_rc_check_mask_cfg(
 	cfg_param_06 = rc_mask_cfg->cfg_param_06;
 	cfg_param_07 = rc_mask_cfg->cfg_param_07;
 	cfg_param_08 = rc_mask_cfg->cfg_param_08;
-	mask_width = rc_mask_cfg->width;
-	mask_height = rc_mask_cfg->height;
+	/* oscar: 5.4-era composer blobs carry no mask size (left zero) */
+	mask_width = rc_mask_cfg->width ?: hw_cfg->panel_width;
+	mask_height = rc_mask_cfg->height ?: hw_cfg->panel_height;
 	r1_enable = ((flags & SDE_HW_RC_DISABLE_R1) != SDE_HW_RC_DISABLE_R1);
 	r2_enable = ((flags & SDE_HW_RC_DISABLE_R2) != SDE_HW_RC_DISABLE_R2);
 
@@ -557,10 +558,11 @@ int sde_hw_rc_setup_mask(struct sde_hw_dspp *hw_dspp, void *cfg)
 	rc_mask_cfg = hw_cfg->payload;
 	last_roi_list = hw_dspp->rc_state.last_roi_list;
 
-	mask_w = rc_mask_cfg->width;
-	mask_h = rc_mask_cfg->height;
 	panel_w =  hw_cfg->panel_width;
 	panel_h = hw_cfg->panel_height;
+	/* oscar: zero means "the panel's", see sde_hw_rc_check_mask_cfg() */
+	mask_w = rc_mask_cfg->width ?: panel_w;
+	mask_h = rc_mask_cfg->height ?: panel_h;
 
 	if ((panel_w != mask_w || panel_h != mask_h)) {
 		SDE_ERROR("RC-%d mask: w %d h %d panel: w %d h %d mismatch\n",

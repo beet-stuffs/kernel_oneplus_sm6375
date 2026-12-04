@@ -164,7 +164,10 @@ static long lcd_bias_set_state(const char *name)
     int ret = 0;
     struct pinctrl_state *pState = 0;
 
-    BUG_ON(!lcd_bias_pctrl);
+    if (IS_ERR_OR_NULL(lcd_bias_pctrl)) {
+        pr_err("[LCD][BIAS] pins not set up, cannot switch the panel supply\n");
+        return -ENODEV;
+    }
 
     pState = pinctrl_lookup_state(lcd_bias_pctrl, name);
     if (IS_ERR(pState)) {

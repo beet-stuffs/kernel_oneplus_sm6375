@@ -10,3 +10,8 @@ LINUXINCLUDE    += \
 USERINCLUDE     += -I$(DISPLAY_ROOT)/include/uapi/display
 
 obj-$(CONFIG_DRM_MSM) += msm/
+
+# oscar: built into the kernel (config/gki_blairdisp.conf sets the CONFIG_ values)
+ifeq ($(DISPLAY_BUILTIN),y)
+obj-y += msm/
+endif
