@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Fuel gauge of the 21141 boards (BLP965 battery), copied unchanged from
+ * oscar's 5.4 oplus_charge_holi_21141_21341.dtsi. battery_params is the gauge
+ * firmware image: it must stay identical to 5.4's.
+ */
+
+&qupv3_se0_i2c {
+	bq27541-battery@55 {
+		status = "okay";
+		compatible = "oplus,bq27541-battery";
+		reg = <0x55>;
+		qcom,modify-soc-smooth;
+		qcom,modify-soc-calibration;
+		zy,gauge-fix-cadc;
+		zy,gauge-cal-board;
+		zy,gauge-check-model;
+		zy,gauge-check-por;
+		battery_params {
+			#include "oplus_charge_21141_blp965_afi.dtsi"
+		};
+	};
+};

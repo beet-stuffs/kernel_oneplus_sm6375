@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Memory pools sized as in oscar's 5.4 device tree. */
+
+&qseecom_mem {
+	size = <0x0 0x5c00000>;
+};
+
+/* user_contig_mem is defined in blair-oscar.dts */
+
+/* inside the existing node: a second qcom,dma-heaps would re-create the system heaps */
+&soc {
+	qcom,dma-heaps {
+		qcom,user_contig {
+			qcom,dma-heap-name = "qcom,user-contig";
+			qcom,dma-heap-type = <2>; /* CMA */
+			memory-region = <&user_contig_mem>;
+		};
+	};
+};

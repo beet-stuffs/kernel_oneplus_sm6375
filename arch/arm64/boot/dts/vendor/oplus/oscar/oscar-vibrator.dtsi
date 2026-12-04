@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* oscar vibrator (switched by gpio101), copied from the 5.4 device tree */
+
+&soc {
+	qcom,vibrator@5300 {
+		compatible = "qcom,qpnp-vibrator-ldo";
+		reg = <0x5300 0x100>;
+		qcom,vib-ldo-volt-uv = <3000000>;
+		qcom,disable-overdrive;
+		qcom,vib-type = <1>;	/*0:ldo 1:gpio*/
+		status = "okay";
+
+		qcom,vibrator_switch-gpio = <&tlmm 101 0x00>;
+		pinctrl-names = "vib_on_high", "vib_off_low";
+		pinctrl-0 = <&vib_on_high>;
+		pinctrl-1 = <&vib_off_low >;
+	};
+};
+
+&tlmm {
+	ap_vibr_pins: ap_vibr_pins{
+		vib_on_high: vib_on_high{
+			mux {
+				pins = "gpio101";
+				function = "gpio";
+			};
+
+			config {
+				pins = "gpio101";
+				drive-strength = <2>;
+				bias-disable;
+				output-high;
+			};
+		};
+
+		vib_off_low: vib_off_low{
+			mux {
+				pins = "gpio101";
+				function = "gpio";
+			};
+
+			config {
+				pins = "gpio101";
+				drive-strength = <2>;
+				bias-disable;
+				output-high;
+			};
+		};
+	};
+};

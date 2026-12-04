@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Venus hardware video codec: the stock 6.1 blair node (msm_video), used as is.
+ */
+
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/clock/qcom,gcc-blair.h>
+#include <dt-bindings/interconnect/qcom,blair.h>
+#include "stock-blair-vidc.dtsi"
+
+&msm_vidc {
+	/* oscar's firmware accepts the RSA-signed venus.mbn; stock asks for venus_ecdsa */
+	vidc,firmware-name = "venus";
+};
