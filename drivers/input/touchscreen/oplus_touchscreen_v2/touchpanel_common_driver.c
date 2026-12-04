@@ -5180,9 +5180,13 @@ static void lcd_on_event(struct touchpanel_data *ts)
 
 	if (ts->tp_resume_order == LCD_TP_RESUME) {
 		tp_resume(ts->dev);
-		/* The first unblank can arrive without a suspend before it. */
+		/*
+		 * The first unblank can arrive without a suspend before it.
+		 * tp_resume() also frees the handler until the chip is back, so
+		 * only enable an interrupt that still has one.
+		 */
 		if (!(ts->tp_ic_type == TYPE_TDDI_TCM && ts->is_noflash_ic) &&
-		    ts->tp_irq_desc->depth > 0) {
+		    ts->tp_irq_desc->action && ts->tp_irq_desc->depth > 0) {
 			enable_irq(ts->irq);
 		}
 	}
