@@ -1,3 +1,11 @@
+# oscar: built into the monolithic image from techpack/bt
+ifeq ($(BT_BUILTIN),y)
+export BT_ROOT := $(srctree)/techpack/bt
+export CONFIG_MSM_BT_POWER := y
+export CONFIG_BTFM_SLIM := y
+subdir-ccflags-y += -DCONFIG_MSM_BT_POWER=1 -DCONFIG_BTFM_SLIM=1
+endif
+
 ifeq ($(CONFIG_MSM_BT_POWER),m)
 KBUILD_CPPFLAGS += -DCONFIG_MSM_BT_POWER
 endif
