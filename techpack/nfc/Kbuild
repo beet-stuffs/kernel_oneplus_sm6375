@@ -1,3 +1,12 @@
+# oscar: built into the monolithic image from techpack/nfc
+ifeq ($(NFC_BUILTIN),y)
+LINUXINCLUDE += -I$(srctree)/techpack/nfc/include/uapi/linux/nfc \
+		-I$(srctree)/techpack/securemsm/include/linux
+subdir-ccflags-y += -DCONFIG_NXP_NFC_I2C=1
+obj-y += nxp-nci.o
+nxp-nci-objs := nfc/ese_cold_reset.o nfc/common.o nfc/common_nxp.o \
+		nfc/common_qcom.o nfc/i2c_drv.o
+else
 #Makefile for qti nfc drivers
 
 include $(NFC_ROOT)/config/gki_nfc.conf
@@ -18,4 +27,4 @@ nxp-nci-objs += nfc/ese_cold_reset.o \
 		nfc/common_nxp.o \
 		nfc/common_qcom.o \
 		nfc/i2c_drv.o
-
+endif
