@@ -131,3 +131,11 @@ config OPLUS_FEATURE_MM_BOOSTPOOL
 	depends on QCOM_DMABUF_HEAPS && QCOM_DMABUF_HEAPS_SYSTEM
 	help
 	  Choose this option to enable the DMA-BUF heaps boost-pool library.
+
+config QCOM_ION_COMPAT
+	tristate "/dev/ion compatibility for vendor blobs built for msm ION"
+	depends on QCOM_DMABUF_HEAPS
+	help
+	  Provides the ioctl interface of the 5.4 msm ION driver on top of the
+	  Qualcomm dma-buf heaps, for a vendor partition whose libion cannot use
+	  dma-buf heaps.
