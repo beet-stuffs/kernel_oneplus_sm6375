@@ -1,0 +1,67 @@
+/*
+ * Goodix side fingerprint sensor, copied from oscar 5.4
+ * (holi-oscar-overlay-common.dtsi). IRQ gpio17, reset gpio18, id gpio96,
+ * supply L21A. The Jiiov node is disabled there and is left out.
+ */
+
+&soc {
+	oplus_fp_common {
+		compatible = "oplus,fp_common";
+		oplus,fp_gpio_num = <1>;
+		oplus,fp_gpio_0 = <&tlmm 96 0x0>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&gpio_id2_default>;
+
+		jiiov_0301 {
+			oplus,fp-id = <0>;
+			vendor-chip = <23>;
+			eng-menu = "-1,-1";
+			chip-name = "JIIOV_0301";
+		};
+
+		gf_3956 {
+			oplus,fp-id = <1>;
+			vendor-chip = <27>;
+			eng-menu = "-1,-1";
+			chip-name = "G_3956";
+		};
+	};
+
+	goodix_fp {
+		status = "okay";
+		compatible = "goodix,goodix_fp";
+		interrupt-parent = <&tlmm>;
+		interrupts = <17 0x0>;
+		ldo-supply = <&pm6125_l21>;
+		goodix,gpio_irq = <&tlmm 17 0x00>;
+		goodix,gpio_reset = <&tlmm 18 0x00>;
+		notify_tpinfo_flag = <1>;
+		ftm_poweroff_flag = <1>;
+		ldo-config = <3300000 3300000 150000>;
+
+		power_source_1 {
+			power-mode = <1>;
+			power-name = "ldo";
+			power-config = "ldo-config";
+			delay-time = <0>;
+		};
+	};
+};
+
+&tlmm {
+	oplus_fp_common {
+		gpio_id2_default: gpio_id2_default {
+			mux {
+				pins = "gpio96";
+				function = "gpio";
+			};
+
+			config {
+				pins = "gpio96";
+				drive-strength = <2>;
+				bias-pull-up;
+				input-enable;
+			};
+		};
+	};
+};

@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* GPU: the 6.1 blair description, as its own overlay does it (blair-gpu.dts). */
+
+#include <dt-bindings/clock/qcom,gcc-blair.h>
+#include <dt-bindings/clock/qcom,gpucc-blair.h>
+#include <dt-bindings/clock/qcom,rpmcc.h>
+#include <dt-bindings/interconnect/qcom,blair.h>
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/regulator/qcom,rpmh-regulator-levels.h>
+#include <dt-bindings/regulator/qcom,rpm-smd-regulator.h>
+#include <dt-bindings/spmi/spmi.h>
+#include "qcom/blair-gpu.dtsi"
+#include "qcom/blair-gpu-pwrlevels.dtsi"

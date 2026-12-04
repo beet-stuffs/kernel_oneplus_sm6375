@@ -1,0 +1,258 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * oscar display: the SoC display blocks from the 6.1 release (display/qcom),
+ * the two oscar panels and the board wiring from oscar's 5.4 device tree.
+ */
+#include <dt-bindings/clock/qcom,dispcc-blair.h>
+#include "qcom/blair-sde.dtsi"
+/*
+ * qcom/blair-sde-display-pinctrl.dtsi is NOT included: it is for the CE4 Lite and
+ * puts the LCD supply enables on gpio101/102 (gpio101 is oscar's vibrator).
+ */
+
+&soc {
+	disp_rdump_memory: disp_rdump_region@85200000 {
+		reg = <0x85200000 0x00c00000>;
+		label = "disp_rdump_region";
+	};
+
+	dsi_panel_pwr_supply_labibb: dsi_panel_pwr_supply_labibb {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		qcom,panel-supply-entry@0 {
+			reg = <0>;
+			qcom,supply-name = "vddio";
+			qcom,supply-min-voltage = <1800000>;
+			qcom,supply-max-voltage = <1800000>;
+			qcom,supply-enable-load = <62000>;
+			qcom,supply-disable-load = <80>;
+			qcom,supply-post-on-sleep = <20>;
+		};
+
+		qcom,panel-supply-entry@1 {
+			reg = <1>;
+			qcom,supply-name = "lab";
+			qcom,supply-min-voltage = <4600000>;
+			qcom,supply-max-voltage = <6000000>;
+			qcom,supply-enable-load = <0>;
+			qcom,supply-disable-load = <0>;
+		};
+
+		qcom,panel-supply-entry@2 {
+			reg = <2>;
+			qcom,supply-name = "ibb";
+			qcom,supply-min-voltage = <4600000>;
+			qcom,supply-max-voltage = <6000000>;
+			qcom,supply-enable-load = <0>;
+			qcom,supply-disable-load = <0>;
+			qcom,supply-post-on-sleep = <20>;
+		};
+	};
+
+	display_panel_avdd: display_gpio_regulator@1 {
+		compatible = "qti-regulator-fixed";
+		regulator-name = "display_panel_avdd";
+		regulator-min-microvolt = <3000000>;
+		regulator-max-microvolt = <3000000>;
+		regulator-enable-ramp-delay = <233>;
+		gpio = <&tlmm 6 0>;
+		enable-active-high;
+		regulator-boot-on;
+		proxy-supply = <&display_panel_avdd>;
+		qcom,proxy-consumer-enable;
+		pinctrl-names = "default";
+		pinctrl-0 = <&display_panel_avdd_default>;
+	};
+
+	display_panel_ibb: display_panel_ibb_stub {
+		compatible = "qcom,stub-regulator";
+		regulator-name = "display_panel_ibb";
+		regulator-min-microvolt = <4600000>;
+		regulator-max-microvolt = <6000000>;
+	};
+
+	lcd_client {
+		compatible = "qualcomm,gpio_lcd_bias";
+		pinctrl-names = "lcd_bias_gpio_enp0","lcd_bias_gpio_enp1","lcd_bias_gpio_enn0","lcd_bias_gpio_enn1";
+		pinctrl-0 = <&lcd_bias_gpio_enp_0>;
+		pinctrl-1 = <&lcd_bias_gpio_enp_1>;
+		pinctrl-2 = <&lcd_bias_gpio_enn_0>;
+		pinctrl-3 = <&lcd_bias_gpio_enn_1>;
+		status = "okay";
+	};
+
+	sde_dsi: qcom,dsi-display-primary {
+		compatible = "qcom,dsi-display";
+		label = "primary";
+
+		qcom,dsi-ctrl = <&mdss_dsi0>;
+		qcom,dsi-phy = <&mdss_dsi_phy0>;
+		qcom,mdp = <&mdss_mdp>;
+
+		clocks = <&mdss_dsi_phy0 0>,
+			<&mdss_dsi_phy0 1>,
+			<&dispcc DISP_CC_MDSS_MDP_CLK>;
+		clock-names = "pll_byte_clk0", "pll_dsi_clk0", "mdp_core_clk";
+
+		pinctrl-names = "panel_active", "panel_suspend";
+		/* 5.4 also lists disp_pins_reset here, which every oscar charge file empties */
+		pinctrl-0 = <&sde_te_active>;
+		pinctrl-1 = <&sde_te_suspend>;
+
+		qcom,platform-te-gpio = <&tlmm 23 0>;
+		qcom,panel-te-source = <0>;
+		qcom,dsi-default-panel = <&dsi_oplus21707_dsbj_ili7807s_fhd_plus_144fps_video>;
+
+		vddio-supply = <&L13A>;
+		avdd-supply = <&display_panel_avdd>;
+		ibb-supply = <&display_panel_ibb>;
+		vdda-1p2-supply = <&L4A>;
+		vdda-0p9-supply = <&S1E_LEVEL>;
+		vdda-pll0p9-supply = <&L7A>;
+		refgen-supply = <&refgen>;
+	};
+
+	/* which panels report screen on/off to the charger and touch drivers */
+	oplus,dsi-display-dev {
+		oplus,dsi-panel-primary =
+			<&dsi_oplus21707_dsbj_ili7807s_fhd_plus_144fps_video>,
+			<&dsi_oplus21707_jdi_td4377_fhd_plus_video>;
+	};
+};
+
+&reserved_memory {
+	splash_memory: splash_region {
+		reg = <0x0 0x85200000 0x0 0x00c00000>;
+		label = "cont_splash_region";
+	};
+};
+
+&mdss_mdp {
+	connectors = <&sde_dsi &smmu_sde_unsec &smmu_sde_sec>;
+};
+
+&tlmm {
+	pmx_sde_te: pmx_sde_te {
+		sde_te_active: sde_te_active {
+			mux {
+				pins = "gpio23";
+				function = "MDP_VSYNC";
+			};
+
+			config {
+				pins = "gpio23";
+				drive-strength = <2>;
+				bias-pull-down;
+			};
+		};
+
+		sde_te_suspend: sde_te_suspend {
+			mux {
+				pins = "gpio23";
+				function = "MDP_VSYNC";
+			};
+
+			config {
+				pins = "gpio23";
+				drive-strength = <2>;
+				bias-pull-down;
+			};
+		};
+	};
+
+	display_panel_avdd_default: display_panel_avdd_default {
+		mux {
+			pins = "gpio6";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio6";
+			drive-strength = <8>;
+			bias-disable = <0>;
+			output-high;
+		};
+	};
+
+	lcd_bias_gpio_enp_1: lcd_bias_gpio_enp_1 {
+		mux {
+			pins = "gpio53";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio53";
+			drive-strength = <8>;
+			output-high;
+			bias-pull-up;
+		};
+	};
+	lcd_bias_gpio_enp_0: lcd_bias_gpio_enp_0 {
+		mux {
+			pins = "gpio53";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio53";
+			drive-strength = <2>;
+			output-low;
+			bias-pull-down;
+		};
+	};
+	lcd_bias_gpio_enn_1: lcd_bias_gpio_enn_1 {
+		mux {
+			pins = "gpio99";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio99";
+			drive-strength = <8>;
+			output-high;
+			bias-pull-up;
+		};
+	};
+	lcd_bias_gpio_enn_0: lcd_bias_gpio_enn_0 {
+		mux {
+			pins = "gpio99";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio99";
+			drive-strength = <2>;
+			output-low;
+			bias-pull-down;
+		};
+	};
+};
+
+/* panel supply chip (SM5109C) */
+&qupv3_se10_i2c {
+	lcd_bias_i2c@3e {
+		compatible = "qualcomm,i2c_lcd_bias";
+		reg = <0x3e>;
+		qualcomm,enp = <&tlmm 53 0x0>;
+		qualcomm,enn = <&tlmm 99 0x0>;
+		status = "okay";
+	};
+};
+
+#include "dsi-panel-oplus21707-dsbj-ili7807s-fhd_plus-144fps-video.dtsi"
+#include "dsi-panel-oplus21707-jdi-td4377-fhd_plus-video.dtsi"
+
+&dsi_oplus21707_dsbj_ili7807s_fhd_plus_144fps_video {
+	/* 6.1 sends the brightness value low byte first, these panels want high first */
+	qcom,mdss-dsi-bl-inverted-dbv;
+	/* clock names of the 6.1 display driver */
+	qcom,dsi-select-clocks = "pll_byte_clk0", "pll_dsi_clk0";
+};
+
+&dsi_oplus21707_jdi_td4377_fhd_plus_video {
+	/* 6.1 sends the brightness value low byte first, these panels want high first */
+	qcom,mdss-dsi-bl-inverted-dbv;
+	/* clock names of the 6.1 display driver */
+	qcom,dsi-select-clocks = "pll_byte_clk0", "pll_dsi_clk0";
+};

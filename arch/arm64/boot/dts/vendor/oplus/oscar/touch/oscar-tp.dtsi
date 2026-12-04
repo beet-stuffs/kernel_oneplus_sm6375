@@ -1,0 +1,199 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * oscar touch, copied from the 5.4 device tree. Pin and controller overrides for
+ * SPI are not needed: 6.1's qupv3_se2_spi pin group already contains gpio46.
+ */
+
+&tlmm {
+	pmx_ts_int_active_oplus {
+		ts_int_active: ts_int_active {
+			mux {
+				pins = "gpio22";
+				function = "gpio";
+			};
+
+			config {
+				pins = "gpio22";
+				drive-strength = <8>;
+				bias-disable;
+				input-enable;
+			};
+		};
+	};
+	pmx_ts_int_suspend_oplus {
+		ts_int_suspend1: ts_int_suspend1 {
+			mux {
+				pins = "gpio22";
+				function = "gpio";
+			};
+
+			config {
+				pins = "gpio22";
+				drive-strength = <8>;
+				//bias-pull-down;
+				bias-pull-up;
+				input-enable;
+			};
+		};
+	};
+	pmx_ts_reset_active_oplus {
+		ctp_ts_reset_poweron: ts_reset_active {
+			mux {
+				pins = "gpio21";
+				function = "gpio";
+			};
+
+			config {
+				pins = "gpio21";
+				drive-strength = <8>;
+				output-low;
+				bias-disable;
+			};
+		};
+	};
+	pmx_ts_reset_suspend_oplus {
+		ctp_ts_reset_poweroff: ts_reset_suspend1 {
+			mux {
+				pins = "gpio21";
+				function = "gpio";
+			};
+
+			config {
+				pins = "gpio21";
+				drive-strength = <2>;
+				bias-pull-down;
+			};
+		};
+	};
+};
+
+#include "oscar-21707-tp-firmware.dtsi"
+
+&qupv3_se2_spi {
+	status = "ok";
+	synaptics@0 {
+		/* 6.1 gets screen on/off events from this panel */
+		panel = <&dsi_oplus21707_jdi_td4377_fhd_plus_video>;
+                compatible = "synaptics,td4377";
+                reg = <0>;
+                chip-num = <1>;
+                chip-name = "NF_TD4377";
+                status = "ok";
+
+                spi-max-frequency = <9600000>;    //4800000,9600000,15000000,19200000
+                reset-gpio = <&tlmm 21 0x00>;
+                interrupt-parent = <&tlmm>;
+                interrupts = <22 0x0>;
+                irq-gpio = <&tlmm 22 0x2008>;
+                cs-gpio = <&tlmm 57 0x00>;
+
+                panel_type = <9>;
+                project_id = <21707>;
+                touchpanel,max-num-support = <10>;
+                touchpanel,tx-rx-num = <16 36>;
+                touchpanel,panel-coords = <4320 9648>;		//<4320 9648>;
+                touchpanel,display-coords = <1080 2412>;
+                touchpanel,touchmajor-limit = <0 216>;
+                touchpanel,button-type = <4>;
+                touchpanel.button-TRx = <0 0>;
+                tp_type = <9>;
+                platform_support_project = <21707 21708 21629 136747 136937 136938 21141 21341>;
+                platform_support_project_dir = <21707 21707 21707 21707 21707 21707 21707 21707>;
+                firmware_name = "AB258_DS_TD01";
+                platform_support_project_commandline = "default_commandline","default_commandline","default_commandline","default_commandline","default_commandline","default_commandline", "default_commandline", "default_commandline";
+                pinctrl-names = "default", "pin_set_low", "pin_set_high";
+                pinctrl-0 = <&ts_int_active>;
+                /*pinctrl-1 = <&ts_int_suspend &ts_reset_suspend>;*/
+                pinctrl-1 = <&ctp_ts_reset_poweroff>;
+                pinctrl-2 = <&ctp_ts_reset_poweron>;
+
+
+		touchpanel,smooth-level = <255 5 4 3 2 1>;
+		//touchpanel,smooth-level-charging = <255 10 9 8 7 6>;
+                touchpanel,sensitive-level = <255 1 2 3 4 5>;
+                touchpanel,single-optimized-time = <8>;
+
+                incell_screen;
+                fw_edge_limit_support;
+                black_gesture_support;
+                black_gesture_indep_support;
+                charger_pump_support;
+                headset_pump_support;
+                esd_handle_support;
+                //spurious_fingerprint_support;
+                //lcd_trigger_fp_check;
+                black_gesture_test_support;
+                noflash_support;
+                smart_gesture_support;
+                fw_update_app_support;
+                game_switch_support;
+                pressure_report_support;
+                new_set_irq_wake_support;
+                lcd_trigger_load_tp_fw_support;
+                fw_update_in_probe_with_headfile;
+                health_monitor_support;
+        };
+       ilitek@1 {
+		/* 6.1 gets screen on/off events from this panel */
+		panel = <&dsi_oplus21707_dsbj_ili7807s_fhd_plus_144fps_video>;
+                compatible = "ilitek,ili7807s";
+                reg = <1>;
+                chip-num = <1>;
+                chip-name = "NF_ILI7807S";
+                status = "ok";
+
+                spi-max-frequency = <15000000>;    //4800000,9600000,15000000,19200000
+                reset-gpio = <&tlmm 21 0x00>;
+                interrupt-parent = <&tlmm>;
+                interrupts = <22 0x0>;
+                irq-gpio = <&tlmm 22 0x2002>;
+                cs-gpio = <&tlmm 57 0x00>;
+
+                panel_type = <9>;
+                project_id = <21707>;
+                touchpanel,max-num-support = <10>;
+                touchpanel,tx-rx-num = <16 36>;
+                touchpanel,panel-coords = <4320 9648>;
+                touchpanel,display-coords = <1080 2412>;
+                touchpanel,touchmajor-limit = <0 216>;
+                touchpanel,button-type = <4>;
+                touchpanel.button-TRx = <0 0>;
+                tp_type = <9>;
+                platform_support_project = <21707 21708 21629 136747 136937 136938 21141 21341>;
+                platform_support_project_dir = <21707 21707 21707 21707 21707 21707 21341 21341>;
+                firmware_name = "AB258_DS_ILI001";
+                platform_support_project_commandline = "default_commandline","default_commandline","default_commandline","default_commandline","default_commandline","default_commandline", "default_commandline", "default_commandline";
+                pinctrl-names = "default", "pin_set_low", "pin_set_high";
+                pinctrl-0 = <&ts_int_active>;
+                /*pinctrl-1 = <&ts_int_suspend &ts_reset_suspend>;*/
+                pinctrl-1 = <&ctp_ts_reset_poweroff>;
+                pinctrl-2 = <&ctp_ts_reset_poweron>;
+
+
+		touchpanel,smooth-level = <255 5 4 3 2 1>;
+		//touchpanel,smooth-level-charging = <255 10 9 8 7 6>;
+                touchpanel,sensitive-level = <255 1 2 3 4 5>;
+                touchpanel,single-optimized-time = <8>;
+
+                incell_screen;
+                fw_edge_limit_support;
+                black_gesture_support;
+                black_gesture_indep_support;
+                charger_pump_support;
+                headset_pump_support;
+                esd_handle_support;
+                //spurious_fingerprint_support;
+                //lcd_trigger_fp_check;
+                black_gesture_test_support;
+                noflash_support;
+                smart_gesture_support;
+                fw_update_app_support;
+                game_switch_support;
+                pressure_report_support;
+                new_set_irq_wake_support;
+                lcd_trigger_load_tp_fw_support;
+                fw_update_in_probe_with_headfile;
+                health_monitor_support;
+		exception_upload_support;
+        };
+};

@@ -1,0 +1,101 @@
+/dts-v1/;
+
+/*
+ * Base device tree for OnePlus Nord CE 2 Lite (oscar): the 6.1 blair SoC tree
+ * with oscar's firmware memory map.
+ *
+ * The carveouts below are fixed by oscar's firmware and differ from the ones in
+ * blair.dtsi. The values come from the working 5.4 dtb + dtbo.
+ */
+
+#include "../../qcom/blair.dtsi"
+
+/ {
+	model = "Qualcomm Technologies, Inc. Blair SoC";
+	compatible = "qcom,blair";
+	qcom,board-id = <0 0>;
+};
+
+/* TrustZone/TA carveouts: oscar has one 136 MB region instead. */
+/delete-node/ &tz_stat_mem;
+/delete-node/ &tags_mem;
+/delete-node/ &qtee_mem;
+/delete-node/ &trusted_apps_mem;
+
+/* CE4 Lite pstore location; oscar's is set up below. */
+/delete-node/ &qcom;
+
+&removed_mem {
+	reg = <0x0 0xc0000000 0x0 0x8800000>;
+};
+
+&cdsp_secure_heap_mem {
+	reg = <0x0 0x80c00000 0x0 0xa00000>;
+};
+
+&reserved_memory {
+	/* The bootloader leaves the panel scanning out of this buffer. */
+	splash_memory: splash_region@85200000 {
+		reg = <0x0 0x85200000 0x0 0xc00000>;
+		label = "cont_splash_region";
+	};
+
+	dfps_data_memory: dfps_data_region@85e00000 {
+		reg = <0x0 0x85e00000 0x0 0x100000>;
+		label = "dfps_data_region";
+	};
+
+	kboot_uboot_logmem: kboot_uboot_logmem@9fe00000 {
+		reg = <0x0 0x9fe00000 0x0 0x200000>;
+		no-map;
+	};
+
+	/*
+	 * Same address and zone sizes as the 5.4 kernel, so a 6.1 crash log can
+	 * be read from /sys/fs/pstore after restoring 5.4.
+	 */
+	ramoops: ramoops@e9700000 {
+		compatible = "ramoops";
+		reg = <0x0 0xe9700000 0x0 0x600000>;
+		record-size = <0x40000>;
+		console-size = <0x40000>;
+		ftrace-size = <0x100000>;
+		pmsg-size = <0x100000>;
+		ecc-size = <0x0>;
+		/* bring-up: also save the log on a clean restart (SHUTDOWN) */
+		max-reason = <4>;
+	};
+};
+
+/*
+ * Secure app memory as on 5.4, which hands three pools to TrustZone (the third,
+ * "user contig", is turned off in blair.dtsi). Here because an overlay cannot
+ * delete a base property.
+ */
+&reserved_memory {
+	user_contig_mem: user_contig_region {
+		compatible = "shared-dma-pool";
+		alloc-ranges = <0x0 0x00000000 0x0 0xffffffff>;
+		reusable;
+		alignment = <0x0 0x400000>;
+		size = <0x0 0x1000000>;
+	};
+};
+
+&qcom_qseecom {
+	/delete-property/ qcom,no-user-contig-mem-support;
+	user_contig_mem = <&user_contig_mem>;
+};
+
+/* Legacy APR audio (5.4 holi-audio.dtsi, with msm-audio-lpass and holi-lpi). */
+#include "audio/holi-audio.dtsi"
+#include "connectivity/blair-cnss.dtsi"
+#include "connectivity/oscar-bt.dtsi"
+
+/* 5.4 holi.dtsi: the legacy soundwire core takes the bus number from these. */
+/ {
+	aliases {
+		swr0 = &swr0;
+		swr1 = &swr1;
+	};
+};

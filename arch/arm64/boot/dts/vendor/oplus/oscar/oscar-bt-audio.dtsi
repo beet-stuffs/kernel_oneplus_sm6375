@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Bluetooth audio offload: ADSP -> SLIMbus -> WCN3990. Same device as 5.4's
+ * "qcom,btfmslim_slave" node (elemental address 00 01 20 02 17 02 = instance 0,
+ * device 1, product 0x220, manufacturer 0x217), written for the upstream NGD
+ * controller. btfm_slim names the device "btfmslim_slave", which is what the
+ * sound card links look for, and derives the interface device itself.
+ */
+
+&slim_msm {
+	status = "okay";
+
+	ngd@1 {
+		reg = <1>;
+		#address-cells = <2>;
+		#size-cells = <0>;
+
+		btfmslim_codec: wcn3990@1,0 {
+			compatible = "slim217,220";
+			reg = <1 0>;
+		};
+	};
+};

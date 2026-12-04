@@ -1,0 +1,8 @@
+/dts-v1/;
+/plugin/;
+
+#include "blair-oscar-overlay-common.dtsi"
+
+/ {
+	oplus,dtsi_no = <136747>;
+};

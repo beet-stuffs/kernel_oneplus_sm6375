@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * oscar's volume buttons are the other way round from the blair QRD board the
+ * 6.1 tree describes: the PMIC RESIN input is volume up and the PM GPIO key is
+ * volume down (same as oscar's 5.4 device tree).
+ */
+
+&pon_resin {
+	linux,code = <KEY_VOLUMEUP>;
+};
+
+&soc {
+	gpio_keys {
+		vol_up {
+			label = "volume_down";
+			linux,code = <KEY_VOLUMEDOWN>;
+		};
+	};
+};
