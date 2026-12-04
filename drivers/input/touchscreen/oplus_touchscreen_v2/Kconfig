@@ -139,6 +139,7 @@ source "drivers/input/touchscreen/oplus_touchscreen_v2/Samsung/Kconfig"
 endif
 
 if TOUCHPANEL_ILITEK
+source "drivers/input/touchscreen/oplus_touchscreen_v2/touch_custom/Kconfig"
 source "drivers/input/touchscreen/oplus_touchscreen_v2/ilitek/Kconfig"
 endif
 
