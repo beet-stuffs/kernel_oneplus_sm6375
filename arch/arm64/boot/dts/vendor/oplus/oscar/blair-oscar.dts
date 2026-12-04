@@ -91,6 +91,7 @@
 #include "audio/holi-audio.dtsi"
 #include "connectivity/blair-cnss.dtsi"
 #include "connectivity/oscar-bt.dtsi"
+#include "oscar-ipa.dtsi"	/* modem data hardware */
 
 /* 5.4 holi.dtsi: the legacy soundwire core takes the bus number from these. */
 / {
