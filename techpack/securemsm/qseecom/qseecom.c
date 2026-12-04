@@ -8548,6 +8548,14 @@ long qseecom_ioctl(struct file *file,
 		pr_err("QSEECOM_IOCTL_FBE_CLEAR_KEY IOCTL is deprecated\n");
 		return -EINVAL;
 	}
+	/*
+	 * oscar: 5.4 bus bandwidth ioctls (PERF_ENABLE, PERF_DISABLE,
+	 * SET_BUS_SCALING). 6.1 votes by itself; accept them for old libQSEEComAPI.
+	 */
+	case _IO(QSEECOM_IOC_MAGIC, 11):
+	case _IO(QSEECOM_IOC_MAGIC, 12):
+	case _IOWR(QSEECOM_IOC_MAGIC, 23, int):
+		break;
 	default:
 		pr_err("Invalid IOCTL: 0x%x\n", cmd);
 		return -ENOIOCTLCMD;
