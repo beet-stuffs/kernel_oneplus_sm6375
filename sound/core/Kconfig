@@ -16,6 +16,13 @@ config SND_PCM_IEC958
 config SND_DMAENGINE_PCM
 	tristate
 
+config AUDIO_QGKI
+	bool "Legacy QCOM (APR) audio support in the sound core"
+	help
+	  The sound core extensions the 5.4 QCOM audio drivers (APR, q6v2)
+	  rely on: card online state, user ioctls, hostless DAI links,
+	  legacy component ops and the QCOM compress offload extensions.
+
 config SND_HWDEP
 	tristate
 

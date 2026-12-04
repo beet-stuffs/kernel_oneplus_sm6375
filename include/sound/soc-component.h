@@ -192,7 +192,27 @@ struct snd_soc_component_driver {
 #ifdef CONFIG_DEBUG_FS
 	const char *debugfs_prefix;
 #endif
+
+	/*
+	 * 5.4-style substream ops, used when the per-component callback above
+	 * is not set. Only the legacy QCOM (APR) audio drivers use these.
+	 */
+	const struct snd_pcm_ops *ops;
+	const struct snd_compr_ops *compr_ops;
+	int (*pcm_new)(struct snd_soc_pcm_runtime *rtd);
+	void (*pcm_free)(struct snd_pcm *pcm);
+#ifdef CONFIG_AUDIO_QGKI
+	/*
+	 * Platform delay that the caller blocks on; when set it is the only
+	 * delay reported for the runtime.
+	 */
+	snd_pcm_sframes_t (*delay_blk)(struct snd_pcm_substream *substream,
+				       struct snd_soc_dai *dai);
+#endif
 };
+
+#define soc_component_legacy_op(c, op) \
+	((c)->driver->ops && (c)->driver->ops->op)
 
 struct snd_soc_component {
 	const char *name;
@@ -487,6 +507,11 @@ int snd_soc_component_compr_copy(struct snd_compr_stream *cstream,
 				 char __user *buf, size_t count);
 int snd_soc_component_compr_set_metadata(struct snd_compr_stream *cstream,
 					 struct snd_compr_metadata *metadata);
+#ifdef CONFIG_AUDIO_QGKI
+union snd_codec_options;
+int snd_soc_component_compr_set_next_track_param(struct snd_compr_stream *cstream,
+					union snd_codec_options *codec_options);
+#endif
 int snd_soc_component_compr_get_metadata(struct snd_compr_stream *cstream,
 					 struct snd_compr_metadata *metadata);
 
