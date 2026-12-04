@@ -370,7 +370,7 @@ static void parse_light_sensor_dts(struct sensor_hw* hw, struct device_node *ch_
 		"lcd_name",
 		"coef_f"
 	};
-	for (di = 0; di < ARRAY_SIZE(als_feature); di++) {
+	for (di = 0; di < ARRAY_SIZE(als_feature) && di < FEATURE_NUM; di++) {
 		rc = of_property_read_u32(ch_node, als_feature[di], &value);
 
 		if (!rc) {
@@ -386,7 +386,7 @@ static void parse_light_sensor_dts(struct sensor_hw* hw, struct device_node *ch_
 		SENSOR_DEVINFO_DEBUG("light feature[%s] : %d\n", als_feature[di], hw->feature.feature[di]);
 	}
 	if (of_property_read_u32(ch_node, "is_distinguish_screens", &value)) {
-		for (di = 0; di < ARRAY_SIZE(light_para); di++) {
+		for (di = 0; di < ARRAY_SIZE(light_para) && di < PARAMETER_NUM; di++) {
 			rc = of_property_read_u32(ch_node, light_para[di], &value);
 
 			if (!rc) {
@@ -411,7 +411,7 @@ static void parse_light_sensor_dts(struct sensor_hw* hw, struct device_node *ch_
 				rc = of_property_read_string(ch_node_lcd_num, "lcd_name", (const char **)&lcd_name);
 				pr_err("enter child_node lcd_name = %s\n", lcd_name);
 				if (strstr(sns_dsi_display_primary, lcd_name)) {
-					for (di = 0; di < ARRAY_SIZE(light_para); di++) {
+					for (di = 0; di < ARRAY_SIZE(light_para) && di < PARAMETER_NUM; di++) {
 						rc = of_property_read_u32(ch_node_lcd_num, light_para[di], &value);
 
 						if (!rc) {
@@ -1610,6 +1610,9 @@ static int oplus_devinfo_probe(struct platform_device *pdev)
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0))
 		smem_size = ALIGN4(struct sensor_info);
 		rc = qcom_smem_alloc(QCOM_SMEM_HOST_ANY, SMEM_SENSOR, smem_size);
+		/* smem is also an arch_initcall and may not be up yet: retry */
+		if (rc == -EPROBE_DEFER)
+			return rc;
 		if (rc < 0 && rc != -EEXIST) {
 				pr_err("%s smem_alloc fail\n", __func__);
 				rc = -EFAULT;
@@ -1634,7 +1637,7 @@ static int oplus_devinfo_probe(struct platform_device *pdev)
 		chip_old = (struct sensor_info_old *)(smem_addr);
 		memset(chip_old, 0, sizeof(struct sensor_info_old));
 	} else {
-		pr_err("unsupported SMEM_SENSOR size: %d\n", smem_size);
+		pr_err("unsupported SMEM_SENSOR size: %zu\n", smem_size);
 		return -EFAULT;
 	}
 

@@ -24,8 +24,8 @@
 #define SMEM_SENSOR 130
 
 #define REG_NUM 10
-#define PARAMETER_NUM 32
-#define FEATURE_NUM 13
+#define PARAMETER_NUM 25
+#define FEATURE_NUM 10
 #define SOURCE_NUM 3
 #define PANEL_SOURCE_NUM 2
 #define ALGO_PARAMETER_NUM 15
@@ -53,7 +53,6 @@ enum sensor_id {
     OPLUS_BAROMETER,
     OPLUS_SARS,
     OPLUS_LIGHT_REAR,
-    OPLUS_PAD_LIGHT,
     SENSORS_NUM
 };
 
