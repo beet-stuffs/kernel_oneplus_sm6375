@@ -1,3 +1,27 @@
+# oscar: built into the monolithic image from techpack/wlan
+ifeq ($(WLAN_BUILTIN),y)
+MODNAME := wlan
+# /dev/wlan, which the vendor Wi-Fi HAL writes ON to
+WLAN_CTRL_NAME := wlan
+WLAN_ROOT := $(srctree)/techpack/wlan/qcacld-3.0
+WLAN_PROFILE := blair_gki_wlan
+# what the BSP's build passes on the command line
+WLAN_OPEN_SOURCE := y
+CONFIG_REMOVE_PKT_LOG := n
+QCA_WIFI_FTM_NL80211 := y
+CONFIG_CNSS_OUT_OF_TREE := y
+# platform drivers built in below, as seen by the headers' IS_ENABLED()
+ccflags-y += -DCONFIG_ICNSS2=1 -DCONFIG_CNSS_OUT_OF_TREE=1 \
+	     -DCONFIG_CNSS_UTILS=1 -DCONFIG_WCNSS_MEM_PRE_ALLOC=1
+# android14-6.1 cfg80211 has per-link APIs
+ccflags-y += -DCFG80211_SINGLE_NETDEV_MULTI_LINK_SUPPORT=1 \
+	     -DCFG80211_MLO_KEY_OPERATION_SUPPORT=1
+# newer clang than the BSP's: returns of A_ERROR as QDF_STATUS
+ccflags-y += -Wno-implicit-enum-enum-cast
+# built in, its own nl80211hdr_put() collides with cfg80211's
+ccflags-y += -Dnl80211hdr_put=wlan_nl80211hdr_put
+endif
+
 # We can build either as part of a standalone Kernel build or as
 # an external module.  Determine which mechanism is being used
 ifeq ($(MODNAME),)
