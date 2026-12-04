@@ -562,9 +562,9 @@ static ssize_t qpnp_vib_store_vmax(struct device *dev,
 }
 
 static struct device_attribute qpnp_vib_attrs[] = {
-	__ATTR(oplus_state, 0664, qpnp_vib_show_state, qpnp_vib_store_state),
-	__ATTR(oplus_duration, 0664, qpnp_vib_show_duration, qpnp_vib_store_duration),
-	__ATTR(oplus_activate, 0664, qpnp_vib_show_activate, qpnp_vib_store_activate),
+	__ATTR(state, 0664, qpnp_vib_show_state, qpnp_vib_store_state),
+	__ATTR(duration, 0664, qpnp_vib_show_duration, qpnp_vib_store_duration),
+	__ATTR(activate, 0664, qpnp_vib_show_activate, qpnp_vib_store_activate),
 	__ATTR(vmax_mv, 0664, qpnp_vib_show_vmax, qpnp_vib_store_vmax),
 };
 
