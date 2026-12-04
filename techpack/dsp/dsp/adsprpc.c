@@ -5917,6 +5917,19 @@ static int fastrpc_session_alloc_locked(struct fastrpc_channel_ctx *chan,
 	 * PD type can be either unused(DEFAULT_UNUSED) (or) if PD type
 	 * is used, choose the context bank with matching PD type.
 	 */
+	/*
+	 * oscar's device tree, like its 5.4 one, marks no context bank
+	 * "shared-cb". The sensors static PD then takes any free bank, as the
+	 * 5.4 driver did, instead of failing with "limit reached".
+	 */
+	if (sharedcb) {
+		for (idx = 0; idx < chan->sesscount; ++idx)
+			if (chan->session[idx].smmu.sharedcb)
+				break;
+		if (idx == chan->sesscount)
+			sharedcb = 0;
+	}
+
 	if (chan->sesscount) {
 		for (idx = 0; idx < chan->sesscount; ++idx) {
 			if (!chan->session[idx].used &&
