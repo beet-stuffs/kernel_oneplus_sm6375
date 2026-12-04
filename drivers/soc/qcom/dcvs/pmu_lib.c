@@ -1260,7 +1260,20 @@ static struct platform_driver qcom_pmu_driver = {
 		.suppress_bind_attrs = true,
 	},
 };
+#ifdef MODULE
 module_platform_driver(qcom_pmu_driver);
+#else
+/*
+ * Built in, a plain device initcall runs before the CPU PMU driver registers,
+ * so every event fails with -ENOENT and is dropped. As a module this loads
+ * after it.
+ */
+static int __init qcom_pmu_driver_init(void)
+{
+	return platform_driver_register(&qcom_pmu_driver);
+}
+device_initcall_sync(qcom_pmu_driver_init);
+#endif
 
 #if IS_ENABLED(CONFIG_QTI_SCMI_VENDOR_PROTOCOL)
 MODULE_SOFTDEP("pre: qcom_scmi_client");
