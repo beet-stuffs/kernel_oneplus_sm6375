@@ -1,0 +1,62 @@
+/*
+ * NXP PN557 NFC controller, from oscar 5.4 (oscar-21708-nfc-pn557.dtsi), with
+ * the property names of the 6.1 NXP driver. gpio9 interrupt, gpio48 enable,
+ * gpio8 firmware download, gpio7 clock request.
+ */
+
+&tlmm {
+	nfc_int_ven: nfc_int_ven {
+		mux {
+			pins = "gpio48";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio48";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
+	nfc_int_active: nfc_int_active {
+		mux {
+			pins = "gpio9";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio9";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+	};
+
+	nfc_clk_fw_active: nfc_clk_fw_active {
+		mux {
+			pins = "gpio8", "gpio7";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio8", "gpio7";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+};
+
+&qupv3_se0_i2c {
+	nq@28 {
+		compatible = "qcom,sn-nci";
+		reg = <0x28>;
+		qcom,sn-irq = <&tlmm 9 0x00>;
+		qcom,sn-ven = <&tlmm 48 0x00>;
+		qcom,sn-firm = <&tlmm 8 0x00>;
+		qcom,sn-clkreq = <&tlmm 7 0x00>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <9 0>;
+		interrupt-names = "nfc_irq";
+		pinctrl-names = "default";
+		pinctrl-0 = <&nfc_int_ven &nfc_int_active &nfc_clk_fw_active>;
+	};
+};
