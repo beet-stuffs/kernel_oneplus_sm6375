@@ -47,7 +47,8 @@ all-headers := $(src-headers) $(gen-headers)
 # Work out what needs to be removed
 old-subdirs := $(wildcard $(all-subdirs))
 old-headers := $(if $(old-subdirs),$(shell find $(old-subdirs) -name '*.h'))
-unwanted    := $(filter-out $(all-headers), $(old-headers))
+# keep-old: an extra pass adding to a tree another pass already filled
+unwanted    := $(if $(keep-old),,$(filter-out $(all-headers), $(old-headers)))
 
 # Create directories
 existing-dirs := $(sort $(dir $(old-headers)))

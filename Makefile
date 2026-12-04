@@ -1265,6 +1265,13 @@ ifeq ($(KBUILD_EXTMOD),)
 endif
 	$(Q)$(MAKE) $(hdr-inst)=$(hdr-prefix)include/uapi
 	$(Q)$(MAKE) $(hdr-inst)=$(hdr-prefix)arch/$(SRCARCH)/include/uapi
+ifeq ($(KBUILD_EXTMOD),)
+	# Vendor headers that the display, video and audio HALs build against.
+	$(Q)for d in $(patsubst $(srctree)/%,%,$(wildcard $(srctree)/techpack/*/include/uapi \
+			$(srctree)/techpack/dataipa/drivers/platform/msm/include/uapi)); do \
+		$(MAKE) $(hdr-inst)=$$d keep-old=1 || exit 1; \
+	done
+endif
 
 # ---------------------------------------------------------------------------
 # Devicetree files
