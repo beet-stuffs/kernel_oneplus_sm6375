@@ -7,7 +7,7 @@
 		#gpio-cells = <2>;
 		interrupt-controller;
 		#interrupt-cells = <2>;
-		qcom,gpios-reserved = <13 14 15 16 17 45 46 48 56 57>;
+		qcom,gpios-reserved = <13 14 15 16 17 45 46 56 57>;
 		wakeup-parent = <&mpm>;
 
 		qupv3_se0_i2c_pins: qupv3_se0_i2c_pins {
@@ -380,6 +380,7 @@
 					pins = "gpio25", "gpio26";
 					drive-strength = <2>;
 					bias-pull-down;
+					input-enable;
 				};
 			};
 		};
@@ -630,7 +631,7 @@
 			clk {
 				pins = "sdc2_clk";
 				bias-disable;
-				drive-strength = <16>;
+				drive-strength = <8>;
 			};
 
 			cmd {
@@ -642,7 +643,7 @@
 			data {
 				pins = "sdc2_data";
 				bias-pull-up;
-				drive-strength = <10>;
+				drive-strength = <8>;
 			};
 
 			sd-cd {
@@ -675,6 +676,20 @@
 				pins = "gpio94";
 				bias-pull-up;
 				drive-strength = <2>;
+			};
+		};
+
+		client1_state1:client1_state1 {
+			mux {
+				pins = "gpio48";
+				function = "gpio";
+			};
+			config {
+				pins = "gpio48";
+				bias-disable;
+				drive-strength = <2>;
+				output-high;
+				input-enable;
 			};
 		};
 	};
