@@ -657,6 +657,24 @@ struct sde_connector {
 	int rx_len;
 
 	struct edid *cached_edid;
+#ifdef OPLUS_FEATURE_DISPLAY
+	/* indicate that whether the current frame backlight has been updated */
+	bool oplus_adfr_backlight_updated;
+	/* need qsync mode recovery after backlight status updated */
+	bool qsync_mode_recovery;
+	/* set timer to reset qsync after the backlight is no longer updated */
+	struct hrtimer qsync_mode_timer;
+	/* OPLUS_FEATURE_ADFR, qsync enhance */
+	u32 qsync_dynamic_min_fps;
+	/* OPLUS_FEATURE_ADFR, fixed qsync window and panel min fps nonsynchronous issue */
+	/* store the min fps value for next window setting */
+	u32 qsync_curr_dynamic_min_fps;
+	/* deferred min fps window setting status */
+	u32 qsync_deferred_window_status;
+	/* Used to indicate whether to update panel backlight in crtc_commit */
+	bool bl_need_sync;
+	bool osc_need_update;
+#endif /* OPLUS_FEATURE_DISPLAY */
 	bool misr_event_notify_enabled;
 	struct sde_misr_sign previous_misr_sign;
 
@@ -664,6 +682,18 @@ struct sde_connector {
 
 	u32 max_mode_width;
 };
+
+#ifdef OPLUS_FEATURE_DISPLAY
+struct dc_apollo_pcc_sync {
+	wait_queue_head_t bk_wait;
+	int dc_pcc_updated;
+	__u32 pcc;
+	__u32 pcc_last;
+	__u32 pcc_current;
+	struct mutex lock;
+	int backlight_pending;
+};
+#endif /* OPLUS_FEATURE_DISPLAY */
 
 /**
  * to_sde_connector - convert drm_connector pointer to sde connector pointer
@@ -703,6 +733,16 @@ struct sde_connector {
  */
 #define sde_connector_get_qsync_mode(C) \
 	((C) ? to_sde_connector((C))->qsync_mode : 0)
+#ifdef OPLUS_FEATURE_DISPLAY
+/* OPLUS_FEATURE_ADFR, qsync enhance */
+/**
+ * sde_connector_get_qsync_dynamic_min_fps - get sde connector's qsync_dynamic_min_fps
+ * @C: Pointer to drm connector structure
+ * Returns: Current cached qsync_dynamic_min_fps for given connector
+ */
+#define sde_connector_get_qsync_dynamic_min_fps(C) \
+	((C) ? to_sde_connector((C))->qsync_dynamic_min_fps : 0)
+#endif /* OPLUS_FEATURE_DISPLAY */
 
 /**
  * sde_connector_get_propinfo - get sde connector's property info pointer
@@ -1396,4 +1436,7 @@ bool sde_connector_is_line_insertion_supported(struct sde_connector *sde_conn);
  */
 void sde_connector_report_panel_dead(struct sde_connector *conn, bool skip_pre_kickoff);
 
+#ifdef OPLUS_FEATURE_DISPLAY
+int _sde_connector_update_bl_scale_(struct sde_connector *c_conn);
+#endif /* OPLUS_FEATURE_DISPLAY */
 #endif /* _SDE_CONNECTOR_H_ */

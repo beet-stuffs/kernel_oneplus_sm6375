@@ -15,6 +15,9 @@
 #include <linux/pwm.h>
 #include <linux/string.h>
 #include <video/mipi_display.h>
+/*#ifdef OPLUS_FEATURE_TP_BASIC*/
+#include <linux/soc/qcom/panel_event_notifier.h>
+/*#endif OPLUS_FEATURE_TP_BASIC*/
 
 #include "dsi_panel.h"
 #include "dsi_ctrl_hw.h"
@@ -24,6 +27,31 @@
 #include "sde_dsc_helper.h"
 #include "sde_vdc_helper.h"
 
+#ifdef OPLUS_FEATURE_DISPLAY
+#include <soc/oplus/system/boot_mode.h>
+#include "../oplus/oplus_display_private_api.h"
+#include "../oplus/oplus_dc_diming.h"
+#include "../oplus/oplus_display_panel_common.h"
+#include "../oplus/oplus_bl.h"
+#include "../oplus/oplus_display_panel_feature.h"
+#include "../oplus/oplus_display_interface.h"
+#include "../oplus/oplus_display_panel_seed.h"
+#include "sde_trace.h"
+#include <soc/oplus/system/oplus_project.h>
+#include "../oplus/oplus_display_high_frequency_pwm.h"
+#endif /* OPLUS_FEATURE_DISPLAY */
+
+#ifdef OPLUS_FEATURE_DISPLAY_ADFR
+#include "../oplus/oplus_adfr.h"
+#endif /* OPLUS_FEATURE_DISPLAY_ADFR */
+
+#ifdef OPLUS_FEATURE_DISPLAY_TEMP_COMPENSATION
+#include "../oplus/oplus_display_temp_compensation.h"
+#endif /* OPLUS_FEATURE_DISPLAY_TEMP_COMPENSATION */
+
+#ifdef OPLUS_FEATURE_DISPLAY_ONSCREENFINGERPRINT
+#include "../oplus/oplus_onscreenfingerprint.h"
+#endif /* OPLUS_FEATURE_DISPLAY_ONSCREENFINGERPRINT */
 /**
  * topology is currently defined by a set of following 3 values:
  * 1. num of layer mixers
@@ -47,6 +75,32 @@
 
 #define DSI_PANEL_I2C_MIN_CMD_SIZE 3 /* slave, delay, len */
 
+extern bool g_gamma_regs_read_done;
+/*#ifdef OPLUS_FEATURE_TP_BASIC*/
+extern int (*tp_gesture_enable_notifier)(unsigned int tp_index);
+extern int shutdown_flag;
+static bool is_pd_with_guesture = false;
+static int panel_esd_check_failed = 0;
+static int tp_irq = 0;
+int dsi_cmd_set_type_status = 0;
+
+/* use to send panel event notification, and you can user "panel->name" to judge primary/secondary panel */
+#define OPLUS_PANEL_EVENT_NOTIFY(tp_index, event_type, data) { \
+	int blank = data; \
+	enum panel_event_notifier_tag panel_type = (tp_index == 0) ? PANEL_EVENT_NOTIFICATION_PRIMARY : PANEL_EVENT_NOTIFICATION_SECONDARY; \
+	struct panel_event_notification notification; \
+	notification.notif_type = event_type; \
+	notification.panel = &panel->drm_panel; \
+	notification.notif_data.lcd_ctl_blank = &blank; \
+	panel_event_notification_trigger(panel_type, &notification); \
+}
+/*#endif OPLUS_FEATURE_TP_BASIC*/
+
+/* #ifdefine OPLUS_FEATURE_DISPLAY */
+extern void lcd_bias_set_vspn(unsigned int en, unsigned int seq, unsigned int value);
+extern bool already_readid;
+extern struct panel_id panel_id;
+/* #endif */
 static void dsi_dce_prepare_pps_header(char *buf, u32 pps_delay_ms)
 {
 	char *bp;
@@ -155,6 +209,17 @@ static int dsi_panel_gpio_request(struct dsi_panel *panel)
 		}
 	}
 
+/* #ifdefine OPLUS_FEATURE_DISPLAY */
+	if (gpio_is_valid(r_config->panel_tp_reset_gpio)) {
+		rc = gpio_request(r_config->panel_tp_reset_gpio, "panel_tp_reset_gpio");
+		if (rc) {
+			DSI_ERR("request for panel_tp_reset_gpio failed, rc=%d\n", rc);
+			if (gpio_is_valid(r_config->panel_tp_reset_gpio))
+				gpio_free(r_config->panel_tp_reset_gpio);
+		}
+	}
+/* #endif */
+
 	if (gpio_is_valid(panel->panel_test_gpio)) {
 		rc = gpio_request(panel->panel_test_gpio, "panel_test_gpio");
 		if (rc) {
@@ -164,6 +229,9 @@ static int dsi_panel_gpio_request(struct dsi_panel *panel)
 			rc = 0;
 		}
 	}
+#ifdef OPLUS_FEATURE_DISPLAY
+	oplus_panel_gpio_request(panel);
+#endif /* OPLUS_FEATURE_DISPLAY */
 
 	goto error;
 error_release_mode_sel:
@@ -198,6 +266,16 @@ static int dsi_panel_gpio_release(struct dsi_panel *panel)
 
 	if (gpio_is_valid(panel->panel_test_gpio))
 		gpio_free(panel->panel_test_gpio);
+
+/* #ifdefine OPLUS_FEATURE_DISPLAY */
+	if (gpio_is_valid(r_config->panel_tp_reset_gpio))
+		gpio_free(r_config->panel_tp_reset_gpio);
+/* #endif */
+
+
+#ifdef OPLUS_FEATURE_DISPLAY
+	oplus_panel_gpio_release(panel);
+#endif /* OPLUS_FEATURE_DISPLAY */
 
 	return rc;
 }
@@ -261,11 +339,40 @@ static int dsi_panel_trigger_esd_attack(struct dsi_panel *panel)
 	return dsi_panel_trigger_esd_attack_sub(r_config->reset_gpio);
 }
 
+/* #ifdef OPLUS_FEATURE_DISPLAY */
+static int dsi_panel_tp_reset_config(struct dsi_panel *panel, bool enable)
+{
+	int rc = 0;
+
+	if (enable) {
+		if (gpio_is_valid(panel->reset_config.panel_tp_reset_gpio)) {
+			rc = gpio_direction_output(panel->reset_config.panel_tp_reset_gpio, 1);
+			if (rc) {
+				DSI_ERR("unable to set dir for tp reset gpio, rc=%d\n", rc);
+				goto exit;
+			}
+			gpio_set_value(panel->reset_config.panel_tp_reset_gpio, 1);
+			pr_err("%s: tp_reset enable\n", __func__);
+		}
+	} else {
+		pr_err("%s: tp_reset disable\n", __func__);
+		if (gpio_is_valid(panel->reset_config.panel_tp_reset_gpio))
+			gpio_set_value(panel->reset_config.panel_tp_reset_gpio, 0);
+	}
+
+exit:
+	return rc;
+}
+/* #endif */
+
 static int dsi_panel_reset(struct dsi_panel *panel)
 {
 	int rc = 0;
 	struct dsi_panel_reset_config *r_config = &panel->reset_config;
 	int i;
+#ifdef OPLUS_FEATURE_DISPLAY
+	DSI_INFO("debug for dsi_panel_reset\n");
+#endif /* OPLUS_FEATURE_DISPLAY */
 
 	if (!gpio_is_valid(r_config->reset_gpio))
 		goto skip_reset_gpio;
@@ -276,6 +383,15 @@ static int dsi_panel_reset(struct dsi_panel *panel)
 			DSI_ERR("unable to set dir for disp gpio rc=%d\n", rc);
 			goto exit;
 		}
+#ifdef OPLUS_FEATURE_DISPLAY
+		if (!strcmp(panel->oplus_priv.vendor_name , "A0017")) {
+			usleep_range(2*1000, (2*1000)+100);
+		}
+		if (!strcmp(panel->name, "AC172 P 7 A0001 dsc cmd mode panel")
+			|| !strcmp(panel->name, "AC172 P 3 A0004 dsc cmd mode panel")) {
+			usleep_range(10000, 10100);
+		}
+#endif /* OPLUS_FEATURE_DISPLAY */
 	}
 
 	if (r_config->count) {
@@ -288,6 +404,15 @@ static int dsi_panel_reset(struct dsi_panel *panel)
 	}
 
 	for (i = 0; i < r_config->count; i++) {
+#ifdef OPLUS_FEATURE_DISPLAY
+		if (!strcmp(panel->name, "AC172 P 3 A0023 dsc cmd mode panel") &&
+			already_readid && panel_id.DA == 0x55 && panel_id.DB == 0x81) {
+			if (i == 0 || i == 1) {
+				continue;
+			}
+		}
+#endif /* OPLUS_FEATURE_DISPLAY */
+
 		gpio_set_value_cansleep(r_config->reset_gpio,
 			       r_config->sequence[i].level);
 
@@ -296,6 +421,12 @@ static int dsi_panel_reset(struct dsi_panel *panel)
 			usleep_range(r_config->sequence[i].sleep_ms * 1000,
 				(r_config->sequence[i].sleep_ms * 1000) + 100);
 	}
+
+#ifdef OPLUS_FEATURE_DISPLAY
+	if (!strcmp(panel->name, "AC172 P 3 A0004 dsc cmd mode panel")) {
+		usleep_range(10000, 10100);
+	}
+#endif /* OPLUS_FEATURE_DISPLAY */
 
 skip_reset_gpio:
 	if (gpio_is_valid(panel->bl_config.en_gpio)) {
@@ -355,6 +486,10 @@ static int dsi_panel_set_pinctrl_state(struct dsi_panel *panel, bool enable)
 		DSI_ERR("[%s] failed to set pin state, rc=%d\n",
 				panel->name, rc);
 
+#ifdef OPLUS_FEATURE_DISPLAY
+	rc |= oplus_panel_set_pinctrl_state(panel, enable);
+#endif /* OPLUS_FEATURE_DISPLAY */
+
 	return rc;
 }
 
@@ -363,12 +498,36 @@ static int dsi_panel_power_on(struct dsi_panel *panel)
 {
 	int rc = 0;
 
+
+/*#ifdef OPLUS_FEATURE_TP_BASIC*/
+	if (!strcmp(panel->name, "td4377 video mode dsi fhd 1080 panel")) {
+		OPLUS_PANEL_EVENT_NOTIFY(0, DRM_PANEL_EVENT_BLANK, 0x00)
+	}
+/*#endif OPLUS_FEATURE_TP_BASIC*/
+
+#ifdef OPLUS_FEATURE_DISPLAY
+	DSI_INFO("debug for dsi_panel_power_on\n");
+	oplus_panel_gpio_pre_on(panel);
+#endif /* OPLUS_FEATURE_DISPLAY */
+
 	rc = dsi_pwr_enable_regulator(&panel->power_info, true);
 	if (rc) {
 		DSI_ERR("[%s] failed to enable vregs, rc=%d\n",
 				panel->name, rc);
 		goto exit;
 	}
+/* #ifdefine OPLUS_FEATURE_DISPLAY */
+	usleep_range(20000, 20100);
+	    if (!strcmp(panel->name,"td4377 video mode dsi fhd 1080 panel")) {
+		    dsi_panel_tp_reset_config(panel, true);
+        }
+
+        if (!strcmp(panel->name,"nt36672c video mode dsi fhd 1080 panel")
+        || !strcmp(panel->name,"td4377 video mode dsi fhd 1080 panel")) {
+		    lcd_bias_set_vspn(1, 0, 5500);
+		mdelay(13);
+        }
+/* #endif */
 
 	rc = dsi_panel_set_pinctrl_state(panel, true);
 	if (rc) {
@@ -376,11 +535,40 @@ static int dsi_panel_power_on(struct dsi_panel *panel)
 		goto error_disable_vregs;
 	}
 
+#ifdef OPLUS_FEATURE_DISPLAY
+	oplus_panel_gpio_on(panel);
+	if (strcmp(panel->name, "AC052 P 3 A0003 dsc cmd mode panel")
+		&& strcmp(panel->name, "AC052 S 3 A0001 dsc cmd mode panel")) {
+		if (!strcmp(panel->name,"AC172 P 3 A0023 dsc cmd mode panel")) {
+			usleep_range(1*1000, (1*1000)+100);
+		}
+		rc = dsi_panel_reset(panel);
+	} else {
+		rc = 0;
+	}
+	oplus_pwm_set_power_on(panel);
+/*#ifdef OPLUS_FEATURE_TP_BASIC*/
+	if (!strcmp(panel->name, "nt36672c video mode dsi fhd 1080 panel") \
+		|| !strcmp(panel->name, "td4377 video mode dsi fhd 1080 panel")) {
+		DSI_INFO("[%s][TP] notify touch driver to pull up cs gpio.\n", __func__);
+		OPLUS_PANEL_EVENT_NOTIFY(0, DRM_PANEL_EVENT_FOR_TOUCH, 0x19); //LCD_CTL_CS_ON
+	}
+/*#endif OPLUS_FEATURE_TP_BASIC*/
+#else
 	rc = dsi_panel_reset(panel);
+#endif /* OPLUS_FEATURE_DISPLAY */
 	if (rc) {
 		DSI_ERR("[%s] failed to reset panel, rc=%d\n", panel->name, rc);
 		goto error_disable_gpio;
 	}
+
+/*#ifdef OPLUS_FEATURE_TP_BASIC*/
+	if (!strcmp(panel->name, "nt36672c video mode dsi fhd 1080 panel") \
+		|| !strcmp(panel->name, "td4377 video mode dsi fhd 1080 panel")) {
+		DSI_INFO("[%s][TP] notify touch driver to load tp firmware.\n", __func__);
+		OPLUS_PANEL_EVENT_NOTIFY(0, DRM_PANEL_EVENT_FOR_TOUCH, 0x10); //LCD_CTL_TP_LOAD_FW
+	}
+/*#endif OPLUS_FEATURE_TP_BASIC*/
 
 	goto exit;
 
@@ -404,15 +592,97 @@ static int dsi_panel_power_off(struct dsi_panel *panel)
 {
 	int rc = 0;
 
+/*#ifdef OPLUS_FEATURE_TP_BASIC*/
+	if (!strcmp(panel->name, "nt36672c video mode dsi fhd 1080 panel") \
+		|| !strcmp(panel->name, "td4377 video mode dsi fhd 1080 panel")) {
+		panel_esd_check_failed = atomic_read(&(panel->esd_recovery_pending));
+		if(tp_gesture_enable_notifier && tp_gesture_enable_notifier(0)) {
+			is_pd_with_guesture = true;
+			DSI_INFO("[%s][TP] set is_pd_with_guesture to true, shutdown_flag status is %d\n", __func__, shutdown_flag);
+			if (0 == shutdown_flag)
+				DSI_INFO("[%s][TP] tp gesture is enable, display not to power off\n", __func__);
+		} else {
+			is_pd_with_guesture = false;
+			DSI_INFO("[%s][TP] set is_pd_with_guesture to false\n", __func__);
+		}
+		if ((is_pd_with_guesture == false) || (1 == shutdown_flag) || panel_esd_check_failed) {
+			DSI_INFO("[%s][TP] notify touch driver to pull down cs gpio.\n", __func__);
+			OPLUS_PANEL_EVENT_NOTIFY(0, DRM_PANEL_EVENT_FOR_TOUCH, 0x1A); //LCD_CTL_CS_OFF
+		}
+	}
+/*#endif OPLUS_FEATURE_TP_BASIC*/
+
+#ifdef OPLUS_FEATURE_DISPLAY
+	DSI_INFO("debug for dsi_panel_power_off\n");
+	if (!strcmp(panel->oplus_priv.vendor_name , "A0005")
+		|| !strcmp(panel->oplus_priv.vendor_name, "BOE_ILI7838E"))
+		usleep_range(50*1000, (50*1000)+100);
+	else
+		usleep_range(2*1000, (2*1000)+100);
+#endif /* OPLUS_FEATURE_DISPLAY */
+
+#ifdef OPLUS_FEATURE_DISPLAY
+	/* AC172 P 3 A0004: add shutdown sequence */
+	if (!strcmp(panel->name, "AC172 P 3 A0004 dsc cmd mode panel")) {
+		DSI_INFO("[%s] AC172 P 3 A0004 shutdown_flag = %d\n", __func__, shutdown_flag);
+		if (1 == shutdown_flag) {
+			if (gpio_is_valid(panel->reset_config.reset_gpio) && !panel->reset_gpio_always_on) {
+				gpio_set_value(panel->reset_config.reset_gpio, 0);
+				usleep_range(2000, 2100);
+			}
+		}
+	}
+#endif /* OPLUS_FEATURE_DISPLAY */
+
 	if (gpio_is_valid(panel->reset_config.disp_en_gpio))
 		gpio_set_value_cansleep(panel->reset_config.disp_en_gpio, 0);
 
 	if (gpio_is_valid(panel->reset_config.reset_gpio) &&
-					!panel->reset_gpio_always_on)
-		gpio_set_value_cansleep(panel->reset_config.reset_gpio, 0);
-
+					!panel->reset_gpio_always_on) {
+/*#ifdef OPLUS_FEATURE_TP_BASIC*/
+		if (!strcmp(panel->name, "nt36672c video mode dsi fhd 1080 panel")) {
+			DSI_INFO("[%s][TP] is_pd_with_guesture is %d, shutdown_flag = %d, panel_esd_check_failed = %d\n", __func__, is_pd_with_guesture, shutdown_flag, panel_esd_check_failed);
+			if ((is_pd_with_guesture == true) && (0 == shutdown_flag) && (0 == panel_esd_check_failed )) {
+				gpio_set_value(panel->reset_config.reset_gpio, 1);
+				DSI_INFO("[%s][TP] set lcd reset to high for TP when gesture is enable\n", __func__);
+			} else {
+				gpio_set_value(panel->reset_config.reset_gpio, 0);
+				DSI_INFO("[%s][TP] set lcd reset to low for TP when gesture is disable\n", __func__);
+			}
+		} else {
+		/* for other projects */
+/*#endif OPLUS_FEATURE_TP_BASIC*/
+			if (!strcmp(panel->name, "AC172 P 3 A0004 dsc cmd mode panel")) {
+			} else {
+				gpio_set_value(panel->reset_config.reset_gpio, 0);
+			}
+		}
+	}
+/*#ifdef OPLUS_FEATURE_TP_BASIC*/
+	if (!strcmp(panel->name,"nt36672c video mode dsi fhd 1080 panel")
+		|| !strcmp(panel->name,"td4377 video mode dsi fhd 1080 panel")) {
+		if((is_pd_with_guesture == false) || (1 == shutdown_flag) || panel_esd_check_failed) {
+			tp_irq = gpio_to_irq(377);
+			DSI_INFO("[%s][TP] tp gesture is disable, or will shutdown or esd_check failed! need to disable tp-irq and goto power off, tp_irq:%d\n", __func__, tp_irq);
+			disable_irq_nosync(tp_irq);
+/* #ifdefine OPLUS_FEATURE_DISPLAY */
+			mdelay(2);
+			if (!strcmp(panel->name,"td4377 video mode dsi fhd 1080 panel")) {
+				dsi_panel_tp_reset_config(panel, false);
+				mdelay(5);
+			}
+			lcd_bias_set_vspn(0, 1, 5500);
+			mdelay(15);
+/* #endif */
+		}
+	}
+/*#endif OPLUS_FEATURE_TP_BASIC*/
 	if (gpio_is_valid(panel->reset_config.lcd_mode_sel_gpio))
 		gpio_set_value_cansleep(panel->reset_config.lcd_mode_sel_gpio, 0);
+
+#ifdef OPLUS_FEATURE_DISPLAY
+	oplus_panel_gpio_off(panel);
+#endif /* OPLUS_FEATURE_DISPLAY */
 
 	if (gpio_is_valid(panel->panel_test_gpio)) {
 		rc = gpio_direction_input(panel->panel_test_gpio);
@@ -427,15 +697,47 @@ static int dsi_panel_power_off(struct dsi_panel *panel)
 		       rc);
 	}
 
-	rc = dsi_pwr_enable_regulator(&panel->power_info, false);
-	if (rc)
-		DSI_ERR("[%s] failed to enable vregs, rc=%d\n",
-				panel->name, rc);
+/*#ifdef OPLUS_FEATURE_TP_BASIC*/
+	if (!strcmp(panel->name, "nt36672c video mode dsi fhd 1080 panel") \
+		|| !strcmp(panel->name, "td4377 video mode dsi fhd 1080 panel")) {
+		if ((is_pd_with_guesture == false) || (1 == shutdown_flag) || panel_esd_check_failed) {
+			DSI_INFO("[%s][TP] tp gesture is disable, display goto power off\n", __func__);
+			rc = dsi_pwr_enable_regulator(&panel->power_info, false);
+			if (rc)
+				DSI_ERR("[%s] failed to enable vregs, rc=%d\n",
+						panel->name, rc);
+		}
+	} else {
+/*#endif OPLUS_FEATURE_TP_BASIC*/
+		rc = dsi_pwr_enable_regulator(&panel->power_info, false);
+		if (rc)
+			DSI_ERR("[%s] failed to enable vregs, rc=%d\n",
+					panel->name, rc);
+	}
 
+#ifdef OPLUS_FEATURE_DISPLAY
+	usleep_range(70*1000, (70*1000)+100);
+#endif /* OPLUS_FEATURE_DISPLAY */
 	return rc;
 }
+#ifdef OPLUS_FEATURE_DISPLAY
+extern int oplus_seed_backlight;
+extern u32 oplus_backlight_delta;
+extern ktime_t oplus_backlight_time;
+extern int oplus_dimlayer_bl_enabled;
+extern int oplus_dimlayer_bl_enable_real;
+extern int oplus_dimlayer_bl_alpha;
+extern int oplus_dimlayer_bl_alpha_v2;
+extern char oplus_global_hbm_flags;
+#endif /* OPLUS_FEATURE_DISPLAY */
+#ifndef OPLUS_FEATURE_DISPLAY
 static int dsi_panel_tx_cmd_set(struct dsi_panel *panel,
 				enum dsi_cmd_set_type type)
+#else /* OPLUS_FEATURE_DISPLAY */
+const char *cmd_set_prop_map[];
+int dsi_panel_tx_cmd_set(struct dsi_panel *panel,
+				enum dsi_cmd_set_type type)
+#endif /* OPLUS_FEATURE_DISPLAY */
 {
 	int rc = 0, i = 0;
 	ssize_t len;
@@ -444,10 +746,37 @@ static int dsi_panel_tx_cmd_set(struct dsi_panel *panel,
 	enum dsi_cmd_set_state state;
 	struct dsi_display_mode *mode;
 
-	if (!panel || !panel->cur_mode)
+	if (!panel || !panel->cur_mode) {
 		return -EINVAL;
+	}
 
 	mode = panel->cur_mode;
+#ifdef OPLUS_FEATURE_DISPLAY_ONSCREENFINGERPRINT
+	if (oplus_ofp_is_supported() && oplus_ofp_video_mode_aod_fod_is_enabled() && mode->timing.refresh_rate == 60) {
+		switch (type) {
+			case DSI_CMD_HBM_ON:
+				type = DSI_CMD_HBM_ON_60HZ;
+				break;
+			case DSI_CMD_HBM_OFF:
+				type = DSI_CMD_HBM_OFF_60HZ;
+				break;
+			default:
+				break;
+		}
+	}
+#endif
+
+SDE_ATRACE_BEGIN(cmd_set_prop_map[type]);
+#ifdef OPLUS_FEATURE_DISPLAY
+	oplus_panel_cmd_switch(panel, &type);
+	if (panel->pwm_params.directional_onepulse_switch) {
+		if (oplus_panel_pwm_switch_cmdq_delay_handle(panel, type))
+			return rc;
+	}
+	oplus_panel_video_mode_aod_off_cmd_switch(panel, &type);
+	oplus_panel_cmdq_pack_handle(panel, type, true);
+	oplus_panel_cmd_print(panel, type);
+#endif /* OPLUS_FEATURE_DISPLAY */
 
 	cmds = mode->priv_info->cmd_sets[type].cmds;
 	count = mode->priv_info->cmd_sets[type].count;
@@ -466,7 +795,9 @@ static int dsi_panel_tx_cmd_set(struct dsi_panel *panel,
 		if (state == DSI_CMD_SET_STATE_LP)
 			cmds->msg.flags |= MIPI_DSI_MSG_USE_LPM;
 
-		if (type == DSI_CMD_SET_VID_SWITCH_OUT)
+		if (type == DSI_CMD_SET_VID_SWITCH_OUT ||
+			type == DSI_CMD_ESD_SWITCH_PAGE ||
+			type == DSI_CMD_ESD_SWITCH_DEFAULT_PAGE )
 			cmds->msg.flags |= MIPI_DSI_MSG_ASYNC_OVERRIDE;
 
 		len = dsi_host_transfer_sub(panel->host, cmds);
@@ -475,14 +806,40 @@ static int dsi_panel_tx_cmd_set(struct dsi_panel *panel,
 			DSI_ERR("failed to set cmds(%d), rc=%d\n", type, rc);
 			goto error;
 		}
+#ifdef OPLUS_FEATURE_DISPLAY_ONSCREENFINGERPRINT
+		if (oplus_ofp_is_supported() && oplus_ofp_optical_new_solution_is_enabled()) {
+			oplus_ofp_cmd_post_wait(mode, cmds, type);
+		} else {
+			if (cmds->post_wait_ms)
+				usleep_range(cmds->post_wait_ms*1000,
+						((cmds->post_wait_ms*1000)+10));
+		}
+#else
 		if (cmds->post_wait_ms)
 			usleep_range(cmds->post_wait_ms*1000,
 					((cmds->post_wait_ms*1000)+10));
+#endif /* OPLUS_FEATURE_DISPLAY_ONSCREENFINGERPRINT */
 		cmds++;
 	}
+
+#ifdef OPLUS_FEATURE_DISPLAY
+	oplus_panel_cmdq_pack_handle(panel, type, false);
+#endif /* OPLUS_FEATURE_DISPLAY */
+
 error:
+#ifdef OPLUS_FEATURE_DISPLAY
+	if (rc) {
+		DSI_ERR("[LCD][%s] failed to send %s, rc=%d\n",
+				panel->oplus_priv.vendor_name, cmd_set_prop_map[type], rc);
+		WARN_ON(rc);
+	}
+#endif /* OPLUS_FEATURE_DISPLAY */
+SDE_ATRACE_END(cmd_set_prop_map[type]);
 	return rc;
 }
+#ifdef OPLUS_FEATURE_DISPLAY
+EXPORT_SYMBOL(dsi_panel_tx_cmd_set);
+#endif /* OPLUS_FEATURE_DISPLAY */
 
 static int dsi_panel_pinctrl_deinit(struct dsi_panel *panel)
 {
@@ -536,6 +893,9 @@ static int dsi_panel_pinctrl_init(struct dsi_panel *panel)
 		DSI_DEBUG("failed to get pinctrl pwm_pin");
 	}
 
+#ifdef OPLUS_FEATURE_DISPLAY
+	rc |= oplus_panel_pinctrl_init(panel);
+#endif /* OPLUS_FEATURE_DISPLAY */
 error:
 	return rc;
 }
@@ -574,12 +934,21 @@ static int dsi_panel_update_backlight(struct dsi_panel *panel,
 		dsi->mode_flags |= MIPI_DSI_MODE_LPM;
 	}
 
+#ifdef OPLUS_FEATURE_DISPLAY
+	atomic_set(&panel->vidmode_backlight_async_wait, 1);
+	if (panel->panel_mode == DSI_OP_VIDEO_MODE)
+		atomic_set(&panel->esd_pending, 1);
+
+	oplus_panel_update_backlight(panel, dsi, bl_lvl);
+	atomic_set(&panel->vidmode_backlight_async_wait, 0);
+#else /* OPLUS_FEATURE_DISPLAY */
 	if (panel->bl_config.bl_inverted_dbv)
 		bl_lvl = (((bl_lvl & 0xff) << 8) | (bl_lvl >> 8));
 
 	rc = mipi_dsi_dcs_set_display_brightness(dsi, bl_lvl);
 	if (rc < 0)
 		DSI_ERR("failed to update dcs backlight:%d\n", bl_lvl);
+#endif /* OPLUS_FEATURE_DISPLAY */
 
 	if (unlikely(panel->bl_config.lp_mode))
 		dsi->mode_flags = mode_flags;
@@ -666,6 +1035,10 @@ int dsi_panel_set_backlight(struct dsi_panel *panel, u32 bl_lvl)
 
 	return rc;
 }
+
+#ifdef OPLUS_FEATURE_DISPLAY
+EXPORT_SYMBOL(dsi_panel_set_backlight);
+#endif /* OPLUS_FEATURE_DISPLAY */
 
 static u32 dsi_panel_get_brightness(struct dsi_backlight_config *bl)
 {
@@ -1545,6 +1918,31 @@ static int dsi_panel_parse_dyn_clk_caps(struct dsi_panel *panel)
 	return 0;
 }
 
+static void dsi_panel_parse_dfps_porches(struct dsi_parser_utils *utils,
+	u32 **dfps_porch_list, const char *porch_type, u32 dfps_list_len) {
+	int rc = 0;
+	int i;
+
+	*dfps_porch_list = kcalloc(dfps_list_len, sizeof(u32), GFP_KERNEL);
+	if (!*dfps_porch_list) {
+		rc = -ENOMEM;
+		DSI_ERR("[%s] dfps porch list parse failed, rc = %d\n", porch_type, rc);
+	}
+
+	rc = utils->read_u32_array(utils->data, porch_type,
+			*dfps_porch_list, dfps_list_len);
+	if (rc) {
+		rc = -EINVAL;
+		DSI_ERR("[%s] dfps porch list parse failed, rc = %d\n", porch_type, rc);
+	}
+
+	DSI_INFO("[%s]: ", porch_type);
+	for (i = 0; i < dfps_list_len; ++i)
+	{
+		DSI_INFO("[%d] ", (*dfps_porch_list)[i]);
+	}
+}
+
 static int dsi_panel_parse_dfps_caps(struct dsi_panel *panel)
 {
 	int rc = 0;
@@ -1578,6 +1976,8 @@ static int dsi_panel_parse_dfps_caps(struct dsi_panel *panel)
 		dfps_caps->type = DSI_DFPS_IMMEDIATE_HFP;
 	} else if (!strcmp(type, "dfps_immediate_porch_mode_vfp")) {
 		dfps_caps->type = DSI_DFPS_IMMEDIATE_VFP;
+	} else if (!strcmp(type, "dfps_immediate_porch_mode_both_hv_porch")) {
+		dfps_caps->type = DSI_DFPS_IMMEDIATE_HV_P;
 	} else {
 		DSI_ERR("[%s] dfps type is not recognized\n", name);
 		rc = -EINVAL;
@@ -1608,6 +2008,22 @@ static int dsi_panel_parse_dfps_caps(struct dsi_panel *panel)
 		rc = -EINVAL;
 		goto error;
 	}
+
+	if (dfps_caps->type == DSI_DFPS_IMMEDIATE_HV_P) {
+		dsi_panel_parse_dfps_porches(utils, &dfps_caps->dfps_hfp_list, "qcom,dsi-dfps-hfp-list",
+			dfps_caps->dfps_list_len);
+		dsi_panel_parse_dfps_porches(utils, &dfps_caps->dfps_hbp_list, "qcom,dsi-dfps-hbp-list",
+			dfps_caps->dfps_list_len);
+		dsi_panel_parse_dfps_porches(utils, &dfps_caps->dfps_hpw_list, "qcom,dsi-dfps-hpw-list",
+			dfps_caps->dfps_list_len);
+		dsi_panel_parse_dfps_porches(utils, &dfps_caps->dfps_vbp_list, "qcom,dsi-dfps-vbp-list",
+			dfps_caps->dfps_list_len);
+		dsi_panel_parse_dfps_porches(utils, &dfps_caps->dfps_vfp_list, "qcom,dsi-dfps-vfp-list",
+			dfps_caps->dfps_list_len);
+		dsi_panel_parse_dfps_porches(utils, &dfps_caps->dfps_vpw_list, "qcom,dsi-dfps-vpw-list",
+			dfps_caps->dfps_list_len);
+	}
+
 	dfps_caps->dfps_support = true;
 
 	/* calculate max and min fps */
@@ -1893,6 +2309,11 @@ const char *cmd_set_prop_map[DSI_CMD_SET_MAX] = {
 	"qcom,mdss-dsi-lp1-command",
 	"qcom,mdss-dsi-lp2-command",
 	"qcom,mdss-dsi-nolp-command",
+	"qcom,mdss-dsi-nolp-60hz-command",
+	"qcom,mdss-dsi-nolp-90hz-command",
+	"qcom,mdss-dsi-nolp-120hz-command",
+	"qcom,mdss-dsi-nolp-144hz-command",
+	"qcom,mdss-dsi-nolp-onepulse-command",
 	"PPS not parsed from DTSI, generated dynamically",
 	"ROI not parsed from DTSI, generated dynamically",
 	"qcom,mdss-dsi-timing-switch-command",
@@ -1900,6 +2321,214 @@ const char *cmd_set_prop_map[DSI_CMD_SET_MAX] = {
 	"qcom,mdss-dsi-qsync-on-commands",
 	"qcom,mdss-dsi-qsync-off-commands",
 	"qcom,mdss-dsi-calibration-commands",
+#ifdef OPLUS_FEATURE_DISPLAY_ADFR
+	"qcom,mdss-dsi-adfr-auto-on-command",
+	"qcom,mdss-dsi-adfr-auto-off-command",
+	"qcom,mdss-dsi-adfr-min-fps-0-command",
+	"qcom,mdss-dsi-adfr-min-fps-1-command",
+	"qcom,mdss-dsi-adfr-min-fps-2-command",
+	"qcom,mdss-dsi-adfr-min-fps-3-command",
+	"qcom,mdss-dsi-adfr-min-fps-4-command",
+	"qcom,mdss-dsi-adfr-min-fps-5-command",
+	"qcom,mdss-dsi-adfr-min-fps-6-command",
+	"qcom,mdss-dsi-adfr-min-fps-7-command",
+	"qcom,mdss-dsi-adfr-min-fps-8-command",
+	"qcom,mdss-dsi-adfr-min-fps-9-command",
+	"qcom,mdss-dsi-adfr-min-fps-10-command",
+	"qcom,mdss-dsi-adfr-min-fps-11-command",
+	"qcom,mdss-dsi-adfr-min-fps-12-command",
+	"qcom,mdss-dsi-adfr-min-fps-13-command",
+	"qcom,mdss-dsi-adfr-min-fps-14-command",
+	"qcom,mdss-dsi-hpwm-adfr-min-fps-0-command",
+	"qcom,mdss-dsi-hpwm-adfr-min-fps-1-command",
+	"qcom,mdss-dsi-hpwm-adfr-min-fps-2-command",
+	"qcom,mdss-dsi-hpwm-adfr-min-fps-3-command",
+	"qcom,mdss-dsi-hpwm-adfr-min-fps-4-command",
+	"qcom,mdss-dsi-hpwm-adfr-min-fps-5-command",
+	"qcom,mdss-dsi-hpwm-adfr-min-fps-6-command",
+	"qcom,mdss-dsi-hpwm-adfr-min-fps-7-command",
+	"qcom,mdss-dsi-hpwm-adfr-min-fps-8-command",
+	"qcom,mdss-dsi-hpwm-adfr-min-fps-9-command",
+	"qcom,mdss-dsi-hpwm-adfr-min-fps-10-command",
+	"qcom,mdss-dsi-hpwm-adfr-min-fps-11-command",
+	"qcom,mdss-dsi-hpwm-adfr-min-fps-12-command",
+	"qcom,mdss-dsi-hpwm-adfr-min-fps-13-command",
+	"qcom,mdss-dsi-hpwm-adfr-min-fps-14-command",
+	"qcom,mdss-dsi-bigdc-adfr-min-fps-0-command",
+	"qcom,mdss-dsi-bigdc-adfr-min-fps-1-command",
+	"qcom,mdss-dsi-bigdc-adfr-min-fps-2-command",
+	"qcom,mdss-dsi-bigdc-adfr-min-fps-3-command",
+	"qcom,mdss-dsi-bigdc-adfr-min-fps-4-command",
+	"qcom,mdss-dsi-bigdc-adfr-min-fps-5-command",
+	"qcom,mdss-dsi-bigdc-adfr-min-fps-6-command",
+	"qcom,mdss-dsi-bigdc-adfr-min-fps-7-command",
+	"qcom,mdss-dsi-bigdc-adfr-min-fps-8-command",
+	"qcom,mdss-dsi-bigdc-adfr-min-fps-9-command",
+	"qcom,mdss-dsi-bigdc-adfr-min-fps-10-command",
+	"qcom,mdss-dsi-bigdc-adfr-min-fps-11-command",
+	"qcom,mdss-dsi-bigdc-adfr-min-fps-12-command",
+	"qcom,mdss-dsi-bigdc-adfr-min-fps-13-command",
+	"qcom,mdss-dsi-bigdc-adfr-min-fps-14-command",
+	"qcom,mdss-dsi-adfr-fakeframe-command",
+	"qcom,mdss-dsi-adfr-pre-switch-command",
+#endif /* OPLUS_FEATURE_DISPLAY_ADFR */
+#ifdef OPLUS_FEATURE_DISPLAY_HIGH_PRECISION
+	"qcom,mdss-dsi-adfr-high-precision-fps-0-command",
+	"qcom,mdss-dsi-adfr-high-precision-fps-1-command",
+	"qcom,mdss-dsi-adfr-high-precision-fps-2-command",
+	"qcom,mdss-dsi-adfr-high-precision-fps-3-command",
+	"qcom,mdss-dsi-hpwm-adfr-high-precision-fps-0-command",
+	"qcom,mdss-dsi-hpwm-adfr-high-precision-fps-1-command",
+	"qcom,mdss-dsi-hpwm-adfr-high-precision-fps-2-command",
+	"qcom,mdss-dsi-hpwm-adfr-high-precision-fps-3-command",
+	"qcom,mdss-dsi-bigdc-adfr-high-precision-fps-0-command",
+	"qcom,mdss-dsi-bigdc-adfr-high-precision-fps-1-command",
+	"qcom,mdss-dsi-bigdc-adfr-high-precision-fps-2-command",
+	"qcom,mdss-dsi-bigdc-adfr-high-precision-fps-3-command",
+	"qcom,mdss-dsi-adfr-high-precision-te-shift-on-command",
+	"qcom,mdss-dsi-adfr-high-precision-te-shift-off-command",
+#endif /* OPLUS_FEATURE_DISPLAY_HIGH_PRECISION */
+#ifdef OPLUS_FEATURE_DISPLAY_TEMP_COMPENSATION
+	"qcom,mdss-dsi-read-temp-compensation-reg-command",
+	"qcom,mdss-dsi-temperature-compensation-command",
+#endif /* OPLUS_FEATURE_DISPLAY_TEMP_COMPENSATION */
+#ifdef OPLUS_FEATURE_DISPLAY_ONSCREENFINGERPRINT
+	"qcom,mdss-dsi-hbm-on-command",
+	"qcom,mdss-dsi-hbm-on-onepulse-command",
+	"qcom,mdss-dsi-hbm-on-60hz-command",
+	"qcom,mdss-dsi-hbm-off-command",
+	"qcom,mdss-dsi-hbm-off-60hz-command",
+	"qcom,mdss-dsi-lhbm-pressed-icon-gamma-command",
+	"qcom,mdss-dsi-lhbm-pressed-icon-gamma-NT37707-command",
+	"qcom,mdss-dsi-lhbm-pressed-icon-grayscale-command",
+	"qcom,mdss-dsi-lhbm-pressed-icon-grayscale-NT37707-command",
+	"qcom,mdss-dsi-lhbm-pressed-icon-on-command",
+	"qcom,mdss-dsi-lhbm-pressed-icon-pwm-command",
+	"qcom,mdss-dsi-lhbm-pressed-icon-off-command",
+	"qcom,mdss-dsi-lhbm-update-vdc-command",
+	"qcom,mdss-dsi-lhbm-dbv-alpha-command",
+	"qcom,mdss-dsi-aor-on-command",
+	"qcom,mdss-dsi-aor-off-command",
+	"qcom,mdss-dsi-aod-high-mode-command",
+	"qcom,mdss-dsi-aod-low-mode-command",
+	"qcom,mdss-dsi-ultra-low-power-aod-on-command",
+	"qcom,mdss-dsi-ultra-low-power-aod-off-command",
+	"qcom,mdss-dsi-aod-off-compensation-command",
+	"qcom,mdss-dsi-aod-off-compensation-onepulse-command",
+#endif /* OPLUS_FEATURE_DISPLAY_ONSCREENFINGERPRINT */
+#ifdef OPLUS_FEATURE_DISPLAY
+	"qcom,mdss-dsi-post-on-backlight",
+	"qcom,mdss-dsi-seed-0-command",
+	"qcom,mdss-dsi-seed-1-command",
+	"qcom,mdss-dsi-seed-2-command",
+	"qcom,mdss-dsi-seed-3-command",
+	"qcom,mdss-dsi-seed-4-command",
+	"qcom,mdss-dsi-no-seed-native-command",
+	"qcom,mdss-dsi-seed-off-command",
+	"qcom,mdss-dsi-spr-0-command",
+	"qcom,mdss-dsi-spr-1-command",
+	"qcom,mdss-dsi-spr-2-command",
+	"qcom,mdss-dsi-data-dimming-on-command",
+	"qcom,mdss-dsi-data-dimming-off-command",
+	"qcom,mdss-dsi-osc-clk-mode0-command",
+	"qcom,mdss-dsi-osc-clk-mode1-command",
+	"qcom,mdss-dsi-osc-track-on-command",
+	"qcom,mdss-dsi-osc-track-off-command",
+	"qcom,mdss-dsi-ffc-mode0-command",
+	"qcom,mdss-dsi-ffc-mode1-command",
+	"qcom,mdss-dsi-ffc-mode2-command",
+	"qcom,mdss-dsi-ffc-mode3-command",
+	"qcom,mdss-dsi-panel-id1-command",
+	"qcom,mdss-dsi-panel-read-register-open-command",
+	"qcom,mdss-dsi-panel-read-register-close-command",
+	"qcom,mdss-dsi-loading-effect-1-command",
+	"qcom,mdss-dsi-loading-effect-2-command",
+	"qcom,mdss-dsi-loading-effect-off-command",
+	"qcom,mdss-dsi-hbm-enter-switch-command",
+	"qcom,mdss-dsi-hbm-exit-switch-command",
+	"qcom,mdss-dsi-hbm-max-command",
+	"qcom,mdss-dsi-hbm-exit-max-command",
+	"qcom,mdss-dsi-dimming-setting-command",
+	"qcom,mdss-dsi-pwm-switch-onepulse-command",
+	"qcom,mdss-dsi-timming-pwm-switch-onepulse-command",
+	"qcom,mdss-dsi-pwm-switch-1to3-command",
+	"qcom,mdss-dsi-pwm-switch-3to1-command",
+	"qcom,mdss-dsi-pwm-switch-1to18-command",
+	"qcom,mdss-dsi-pwm-switch-18to1-command",
+	"qcom,mdss-dsi-pwm-switch-threepulse-command",
+	"qcom,mdss-dsi-pwm-switch-high-command",
+	"qcom,mdss-dsi-pwm-switch-low-command",
+	"qcom,mdss-dsi-pwm-switch-onepulse-low-command",
+	"qcom,mdss-dsi-pwm-switch-high-restore-command",
+	"qcom,mdss-dsi-pwm-switch-low-restore-command",
+	"qcom,mdss-dsi-timming-pwm-switch-high-command",
+	"qcom,mdss-dsi-timming-pwm-switch-low-command",
+	"qcom,mdss-dsi-power-on-pwm-switch-onepulse-command",
+	"qcom,mdss-dsi-dly-on-command",
+	"qcom,mdss-dsi-dly-off-command",
+	"qcom,mdss-dsi-cabc-off-command",
+	"qcom,mdss-dsi-cabc-ui-command",
+	"qcom,mdss-dsi-cabc-still-image-command",
+	"qcom,mdss-dsi-cabc-video-command",
+	"qcom,mdss-dsi-esd-switch-page-command",
+	"qcom,mdss-dsi-esd-offset-location-command",
+	"qcom,mdss-dsi-esd-offset-location-two-command",
+	"qcom,mdss-dsi-esd-switch-default-page-command",
+	"qcom,dsi-panel-date-switch-command",
+	"qcom,mdss-dsi-panel-info-switch-page-command",
+	"qcom,mdss-dsi-panel-init-command",
+	"qcom,mdss-dsi-optimize-command",
+	"qcom,mdss-dsi-optimize-split-command",
+	"qcom,mdss-dsi-optimize-on-command",
+	"qcom,mdss-dsi-vid-144hz-switch-command",
+	"qcom,mdss-dsi-vid-120hz-switch-command",
+	"qcom,mdss-dsi-vid-90hz-switch-command",
+	"qcom,mdss-dsi-vid-60hz-switch-command",
+	"qcom,mdss-dsi-pwm-turbo-on-command",
+	"qcom,mdss-dsi-pwm-turbo-off-command",
+	"qcom,mdss-dsi-pwm-turbo-hbm-on-command",
+	"qcom,mdss-dsi-pwm-turbo-hbm-off-command",
+	"qcom,mdss-dsi-pwm-turbo-aor-on-command",
+	"qcom,mdss-dsi-pwm-turbo-aor-off-command",
+	"qcom,mdss-dsi-pwm-turbo-timing-switch-command",
+	"qcom,mdss-dsi-default-switch-page-command",
+	"qcom,mdss-dsi-skipframe-dbv-command",
+	"qcom,mdss-dsi-demura-dbv-mode-0-command",
+	"qcom,mdss-dsi-demura-dbv-mode-1-command",
+	"qcom,mdss-dsi-demura-dbv-mode-2-command",
+	"qcom,mdss-dsi-demura-dbv-mode-3-command",
+	"qcom,mdss-dsi-demura-dbv-mode-4-command",
+	"qcom,mdss-dsi-demura-dbv-mode-5-command",
+	"qcom,mdss-dsi-demura-dbv-mode-6-command",
+	"qcom,mdss-dsi-demura-dbv-mode-7-command",
+	"qcom,mdss-dsi-set-demura2-offset0-command",
+	"qcom,mdss-dsi-set-demura2-offset1-command",
+	"qcom,mdss-dsi-set-demura2-offset2-command",
+	"qcom,mdss-dsi-set-demura2-offset3-command",
+	"qcom,mdss-dsi-set-demura2-offset4-command",
+	"qcom,mdss-dsi-uir-on-loading-effect-1-command",
+	"qcom,mdss-dsi-uir-on-loading-effect-2-command",
+	"qcom,mdss-dsi-uir-on-loading-effect-3-command",
+	"qcom,mdss-dsi-uir-off-loading-effect-1-command",
+	"qcom,mdss-dsi-uir-off-loading-effect-2-command",
+	"qcom,mdss-dsi-uir-off-loading-effect-3-command",
+	"qcom,mdss-dsi-uir-loading-effect-1-command",
+	"qcom,mdss-dsi-uir-loading-effect-2-command",
+	"qcom,mdss-dsi-uir-loading-effect-3-command",
+	"oplus,dsi-panel-gamma-compensation-page0-command",
+	"oplus,dsi-panel-gamma-compensation-page1-command",
+	"oplus,dsi-panel-gamma-compensation-command",
+	"qcom,mdss-dsi-fps-switch-165HZ-enter-144Hz-command",
+	"qcom,mdss-dsi-fps-switch-165HZ-enter-120Hz-command",
+	"qcom,mdss-dsi-fps-switch-165HZ-enter-90Hz-command",
+	"qcom,mdss-dsi-fps-switch-165HZ-enter-60Hz-command",
+	"qcom,mdss-dsi-fps-switch-144HZ-enter-120Hz-command",
+	"qcom,mdss-dsi-fps-switch-144HZ-enter-90Hz-command",
+	"qcom,mdss-dsi-fps-switch-144HZ-enter-60Hz-command",
+	"qcom,mdss-dsi-fps-switch-enter-165Hz-command",
+	"qcom,mdss-dsi-fps-switch-144Hz-enter-165Hz-command",
+	"qcom,mdss-dsi-fps-switch-enter-144Hz-command",
+#endif /* OPLUS_FEATURE_DISPLAY */
 };
 
 const char *cmd_set_state_map[DSI_CMD_SET_MAX] = {
@@ -1922,6 +2551,11 @@ const char *cmd_set_state_map[DSI_CMD_SET_MAX] = {
 	"qcom,mdss-dsi-lp1-command-state",
 	"qcom,mdss-dsi-lp2-command-state",
 	"qcom,mdss-dsi-nolp-command-state",
+	"qcom,mdss-dsi-nolp-60hz-command-state",
+	"qcom,mdss-dsi-nolp-90hz-command-state",
+	"qcom,mdss-dsi-nolp-120hz-command-state",
+	"qcom,mdss-dsi-nolp-144hz-command-state",
+	"qcom,mdss-dsi-nolp-onepulse-command-state",
 	"PPS not parsed from DTSI, generated dynamically",
 	"ROI not parsed from DTSI, generated dynamically",
 	"qcom,mdss-dsi-timing-switch-command-state",
@@ -1929,7 +2563,220 @@ const char *cmd_set_state_map[DSI_CMD_SET_MAX] = {
 	"qcom,mdss-dsi-qsync-on-commands-state",
 	"qcom,mdss-dsi-qsync-off-commands-state",
 	"qcom,mdss-dsi-calibration-commands-state",
+#ifdef OPLUS_FEATURE_DISPLAY_ADFR
+	"qcom,mdss-dsi-adfr-auto-on-command-state",
+	"qcom,mdss-dsi-adfr-auto-off-command-state",
+	"qcom,mdss-dsi-adfr-min-fps-0-command-state",
+	"qcom,mdss-dsi-adfr-min-fps-1-command-state",
+	"qcom,mdss-dsi-adfr-min-fps-2-command-state",
+	"qcom,mdss-dsi-adfr-min-fps-3-command-state",
+	"qcom,mdss-dsi-adfr-min-fps-4-command-state",
+	"qcom,mdss-dsi-adfr-min-fps-5-command-state",
+	"qcom,mdss-dsi-adfr-min-fps-6-command-state",
+	"qcom,mdss-dsi-adfr-min-fps-7-command-state",
+	"qcom,mdss-dsi-adfr-min-fps-8-command-state",
+	"qcom,mdss-dsi-adfr-min-fps-9-command-state",
+	"qcom,mdss-dsi-adfr-min-fps-10-command-state",
+	"qcom,mdss-dsi-adfr-min-fps-11-command-state",
+	"qcom,mdss-dsi-adfr-min-fps-12-command-state",
+	"qcom,mdss-dsi-adfr-min-fps-13-command-state",
+	"qcom,mdss-dsi-adfr-min-fps-14-command-state",
+	"qcom,mdss-dsi-hpwm-adfr-min-fps-0-command-state",
+	"qcom,mdss-dsi-hpwm-adfr-min-fps-1-command-state",
+	"qcom,mdss-dsi-hpwm-adfr-min-fps-2-command-state",
+	"qcom,mdss-dsi-hpwm-adfr-min-fps-3-command-state",
+	"qcom,mdss-dsi-hpwm-adfr-min-fps-4-command-state",
+	"qcom,mdss-dsi-hpwm-adfr-min-fps-5-command-state",
+	"qcom,mdss-dsi-hpwm-adfr-min-fps-6-command-state",
+	"qcom,mdss-dsi-hpwm-adfr-min-fps-7-command-state",
+	"qcom,mdss-dsi-hpwm-adfr-min-fps-8-command-state",
+	"qcom,mdss-dsi-hpwm-adfr-min-fps-9-command-state",
+	"qcom,mdss-dsi-hpwm-adfr-min-fps-10-command-state",
+	"qcom,mdss-dsi-hpwm-adfr-min-fps-11-command-state",
+	"qcom,mdss-dsi-hpwm-adfr-min-fps-12-command-state",
+	"qcom,mdss-dsi-hpwm-adfr-min-fps-13-command-state",
+	"qcom,mdss-dsi-hpwm-adfr-min-fps-14-command-state",
+	"qcom,mdss-dsi-bigdc-adfr-min-fps-0-command-state",
+	"qcom,mdss-dsi-bigdc-adfr-min-fps-1-command-state",
+	"qcom,mdss-dsi-bigdc-adfr-min-fps-2-command-state",
+	"qcom,mdss-dsi-bigdc-adfr-min-fps-3-command-state",
+	"qcom,mdss-dsi-bigdc-adfr-min-fps-4-command-state",
+	"qcom,mdss-dsi-bigdc-adfr-min-fps-5-command-state",
+	"qcom,mdss-dsi-bigdc-adfr-min-fps-6-command-state",
+	"qcom,mdss-dsi-bigdc-adfr-min-fps-7-command-state",
+	"qcom,mdss-dsi-bigdc-adfr-min-fps-8-command-state",
+	"qcom,mdss-dsi-bigdc-adfr-min-fps-9-command-state",
+	"qcom,mdss-dsi-bigdc-adfr-min-fps-10-command-state",
+	"qcom,mdss-dsi-bigdc-adfr-min-fps-11-command-state",
+	"qcom,mdss-dsi-bigdc-adfr-min-fps-12-command-state",
+	"qcom,mdss-dsi-bigdc-adfr-min-fps-13-command-state",
+	"qcom,mdss-dsi-bigdc-adfr-min-fps-14-command-state",
+	"qcom,mdss-dsi-adfr-fakeframe-command-state",
+	"qcom,mdss-dsi-adfr-pre-switch-command-state",
+#endif /* OPLUS_FEATURE_DISPLAY_ADFR */
+#ifdef OPLUS_FEATURE_DISPLAY_HIGH_PRECISION
+	"qcom,mdss-dsi-adfr-high-precision-fps-0-command-state",
+	"qcom,mdss-dsi-adfr-high-precision-fps-1-command-state",
+	"qcom,mdss-dsi-adfr-high-precision-fps-2-command-state",
+	"qcom,mdss-dsi-adfr-high-precision-fps-3-command-state",
+	"qcom,mdss-dsi-hpwm-adfr-high-precision-fps-0-command-state",
+	"qcom,mdss-dsi-hpwm-adfr-high-precision-fps-1-command-state",
+	"qcom,mdss-dsi-hpwm-adfr-high-precision-fps-2-command-state",
+	"qcom,mdss-dsi-hpwm-adfr-high-precision-fps-3-command-state",
+	"qcom,mdss-dsi-bigdc-adfr-high-precision-fps-0-command-state",
+	"qcom,mdss-dsi-bigdc-adfr-high-precision-fps-1-command-state",
+	"qcom,mdss-dsi-bigdc-adfr-high-precision-fps-2-command-state",
+	"qcom,mdss-dsi-bigdc-adfr-high-precision-fps-3-command-state",
+	"qcom,mdss-dsi-adfr-high-precision-te-shift-on-command-state",
+	"qcom,mdss-dsi-adfr-high-precision-te-shift-off-command-state",
+#endif /* OPLUS_FEATURE_DISPLAY_HIGH_PRECISION */
+#ifdef OPLUS_FEATURE_DISPLAY_TEMP_COMPENSATION
+	"qcom,mdss-dsi-read-temp-compensation-reg-command-state",
+	"qcom,mdss-dsi-temperature-compensation-command-state",
+#endif /* OPLUS_FEATURE_DISPLAY_TEMP_COMPENSATION */
+#ifdef OPLUS_FEATURE_DISPLAY_ONSCREENFINGERPRINT
+	"qcom,mdss-dsi-hbm-on-command-state",
+	"qcom,mdss-dsi-hbm-on-onepulse-command-state",
+	"qcom,mdss-dsi-hbm-on-60hz-command-state",
+	"qcom,mdss-dsi-hbm-off-command-state",
+	"qcom,mdss-dsi-hbm-off-60hz-command-state",
+	"qcom,mdss-dsi-lhbm-pressed-icon-gamma-command-state",
+	"qcom,mdss-dsi-lhbm-pressed-icon-gamma-NT37707-command-state",
+	"qcom,mdss-dsi-lhbm-pressed-icon-grayscale-command-state",
+	"qcom,mdss-dsi-lhbm-pressed-icon-grayscale-NT37707-command-state",
+	"qcom,mdss-dsi-lhbm-pressed-icon-on-command-state",
+	"qcom,mdss-dsi-lhbm-pressed-icon-pwm-command-state",
+	"qcom,mdss-dsi-lhbm-pressed-icon-off-command-state",
+	"qcom,mdss-dsi-lhbm-update-vdc-command-state",
+	"qcom,mdss-dsi-lhbm-dbv-alpha-command-state",
+	"qcom,mdss-dsi-aor-on-command-state",
+	"qcom,mdss-dsi-aor-off-command-state",
+	"qcom,mdss-dsi-aod-high-mode-command-state",
+	"qcom,mdss-dsi-aod-low-mode-command-state",
+	"qcom,mdss-dsi-ultra-low-power-aod-on-command-state",
+	"qcom,mdss-dsi-ultra-low-power-aod-off-command-state",
+	"qcom,mdss-dsi-aod-off-compensation-command-state",
+	"qcom,mdss-dsi-aod-off-compensation-onepulse-command-state",
+#endif /* OPLUS_FEATURE_DISPLAY_ONSCREENFINGERPRINT */
+#ifdef OPLUS_FEATURE_DISPLAY
+	"qcom,mdss-dsi-post-on-backlight-state",
+	"qcom,mdss-dsi-seed-0-command-state",
+	"qcom,mdss-dsi-seed-1-command-state",
+	"qcom,mdss-dsi-seed-2-command-state",
+	"qcom,mdss-dsi-seed-3-command-state",
+	"qcom,mdss-dsi-seed-4-command-state",
+	"qcom,mdss-dsi-no-seed-native-command-state",
+	"qcom,mdss-dsi-seed-off-command-state",
+	"qcom,mdss-dsi-spr-0-command-state",
+	"qcom,mdss-dsi-spr-1-command-state",
+	"qcom,mdss-dsi-spr-2-command-state",
+	"qcom,mdss-dsi-data-dimming-on-command-state",
+	"qcom,mdss-dsi-data-dimming-off-command-state",
+	"qcom,mdss-dsi-osc-clk-mode0-command-state",
+	"qcom,mdss-dsi-osc-clk-mode1-command-state",
+	"qcom,mdss-dsi-osc-track-on-command-state",
+	"qcom,mdss-dsi-osc-track-off-command-state",
+	"qcom,mdss-dsi-ffc-mode0-command-state",
+	"qcom,mdss-dsi-ffc-mode1-command-state",
+	"qcom,mdss-dsi-ffc-mode2-command-state",
+	"qcom,mdss-dsi-ffc-mode3-command-state",
+	"qcom,mdss-dsi-panel-id1-command-state",
+	"qcom,mdss-dsi-panel-read-register-open-state",
+	"qcom,mdss-dsi-panel-read-register-close-state",
+	"qcom,mdss-dsi-loading-effect-1-command-state",
+	"qcom,mdss-dsi-loading-effect-2-command-state",
+	"qcom,mdss-dsi-loading-effect-off-command-state",
+	"qcom,mdss-dsi-hbm-enter-switch-command-state",
+	"qcom,mdss-dsi-hbm-exit-switch-command-state",
+	"qcom,mdss-dsi-hbm-max-command-state",
+	"qcom,mdss-dsi-hbm-exit-max-command-state",
+	"qcom,mdss-dsi-dimming-setting-command-state",
+	"qcom,mdss-dsi-pwm-switch-onepulse-command-state",
+	"qcom,mdss-dsi-timming-pwm-switch-onepulse-command-state",
+	"qcom,mdss-dsi-pwm-switch-1to3-command-state",
+	"qcom,mdss-dsi-pwm-switch-3to1-command-state",
+	"qcom,mdss-dsi-pwm-switch-1to18-command-state",
+	"qcom,mdss-dsi-pwm-switch-18to1-command-state",
+	"qcom,mdss-dsi-pwm-switch-threepulse-command-state",
+	"qcom,mdss-dsi-pwm-switch-high-command-state",
+	"qcom,mdss-dsi-pwm-switch-low-command-state",
+	"qcom,mdss-dsi-pwm-switch-onepulse-low-command-state",
+	"qcom,mdss-dsi-pwm-switch-high-restore-command-state",
+	"qcom,mdss-dsi-pwm-switch-low-restore-command-state",
+	"qcom,mdss-dsi-timming-pwm-switch-high-command-state",
+	"qcom,mdss-dsi-timming-pwm-switch-low-command-state",
+	"qcom,mdss-dsi-power-on-pwm-switch-onepulse-command-state",
+	"qcom,mdss-dsi-dly-on-command-state",
+	"qcom,mdss-dsi-dly-off-command-state",
+	"qcom,mdss-dsi-cabc-off-command-state",
+	"qcom,mdss-dsi-cabc-ui-command-state",
+	"qcom,mdss-dsi-cabc-still-image-command-state",
+	"qcom,mdss-dsi-cabc-video-command-state",
+	"qcom,mdss-dsi-esd-switch-page-command-state",
+	"qcom,mdss-dsi-esd-offset-location-command-state",
+	"qcom,mdss-dsi-esd-offset-location-two-command-state",
+	"qcom,mdss-dsi-esd-switch-default-page-command-state",
+	"qcom,dsi-panel-date-switch-command-state",
+	"qcom,mdss-dsi-panel-info-switch-page-command-state",
+	"qcom,mdss-dsi-panel-init-command-state",
+	"qcom,mdss-dsi-optimize-command-state",
+	"qcom,mdss-dsi-optimize-split-command-state",
+	"qcom,mdss-dsi-optimize-on-command-state",
+	"qcom,mdss-dsi-vid-144hz-switch-command-state",
+	"qcom,mdss-dsi-vid-120hz-switch-command-state",
+	"qcom,mdss-dsi-vid-90hz-switch-command-state",
+	"qcom,mdss-dsi-vid-60hz-switch-command-state",
+	"qcom,mdss-dsi-pwm-turbo-on-command-state",
+	"qcom,mdss-dsi-pwm-turbo-off-command-state",
+	"qcom,mdss-dsi-pwm-turbo-hbm-on-command-state",
+	"qcom,mdss-dsi-pwm-turbo-hbm-off-command-state",
+	"qcom,mdss-dsi-pwm-turbo-aor-on-command-state",
+	"qcom,mdss-dsi-pwm-turbo-aor-off-command-state",
+	"qcom,mdss-dsi-pwm-turbo-timing-switch-command-state",
+	"qcom,mdss-dsi-default-switch-page-command-state",
+	"qcom,mdss-dsi-skipframe-dbv-command-state",
+	"qcom,mdss-dsi-demura-dbv-mode-0-command-state",
+	"qcom,mdss-dsi-demura-dbv-mode-1-command-state",
+	"qcom,mdss-dsi-demura-dbv-mode-2-command-state",
+	"qcom,mdss-dsi-demura-dbv-mode-3-command-state",
+	"qcom,mdss-dsi-demura-dbv-mode-4-command-state",
+	"qcom,mdss-dsi-demura-dbv-mode-5-command-state",
+	"qcom,mdss-dsi-demura-dbv-mode-6-command-state",
+	"qcom,mdss-dsi-demura-dbv-mode-7-command-state",
+	"qcom,mdss-dsi-set-demura2-offset0-command-state",
+	"qcom,mdss-dsi-set-demura2-offset1-command-state",
+	"qcom,mdss-dsi-set-demura2-offset2-command-state",
+	"qcom,mdss-dsi-set-demura2-offset3-command-state",
+	"qcom,mdss-dsi-set-demura2-offset4-command-state",
+	"qcom,mdss-dsi-uir-on-loading-effect-1-command-state",
+	"qcom,mdss-dsi-uir-on-loading-effect-2-command-state",
+	"qcom,mdss-dsi-uir-on-loading-effect-3-command-state",
+	"qcom,mdss-dsi-uir-off-loading-effect-1-command-state",
+	"qcom,mdss-dsi-uir-off-loading-effect-2-command-state",
+	"qcom,mdss-dsi-uir-off-loading-effect-3-command-state",
+	"qcom,mdss-dsi-uir-loading-effect-1-command-state",
+	"qcom,mdss-dsi-uir-loading-effect-2-command-state",
+	"qcom,mdss-dsi-uir-loading-effect-3-command-state",
+	"oplus,dsi-panel-gamma-compensation-page0-command-state",
+	"oplus,dsi-panel-gamma-compensation-page1-command-state",
+	"oplus,dsi-panel-gamma-compensation-command-state",
+	"qcom,mdss-dsi-fps-switch-165HZ-enter-144Hz-command-state",
+	"qcom,mdss-dsi-fps-switch-165HZ-enter-120Hz-command-state",
+	"qcom,mdss-dsi-fps-switch-165HZ-enter-90Hz-command-state",
+	"qcom,mdss-dsi-fps-switch-165HZ-enter-60Hz-command-state",
+	"qcom,mdss-dsi-fps-switch-144HZ-enter-120Hz-command-state",
+	"qcom,mdss-dsi-fps-switch-144HZ-enter-90Hz-command-state",
+	"qcom,mdss-dsi-fps-switch-144HZ-enter-60Hz-command-state",
+	"qcom,mdss-dsi-fps-switch-enter-165Hz-command-state",
+	"qcom,mdss-dsi-fps-switch-144Hz-enter-165Hz-command-state",
+	"qcom,mdss-dsi-fps-switch-enter-144Hz-command-state",
+#endif /* OPLUS_FEATURE_DISPLAY */
+
 };
+#ifdef OPLUS_FEATURE_DISPLAY
+EXPORT_SYMBOL(cmd_set_prop_map);
+EXPORT_SYMBOL(cmd_set_state_map);
+#endif /* OPLUS_FEATURE_DISPLAY */
 
 int dsi_panel_get_cmd_pkt_count(const char *data, u32 length, u32 *cnt)
 {
@@ -2092,6 +2939,14 @@ static int dsi_panel_parse_cmd_sets_sub(struct dsi_panel *panel,
 		cmd->state = DSI_CMD_SET_STATE_LP;
 	} else if (!strcmp(state, "dsi_hs_mode")) {
 		cmd->state = DSI_CMD_SET_STATE_HS;
+#ifdef OPLUS_FEATURE_DISPLAY
+	} else if (!strcmp(state, "dsi_lp_pack_mode")) {
+		cmd->state = DSI_CMD_SET_STATE_LP;
+		cmd->pack = true;
+	} else if (!strcmp(state, "dsi_hs_pack_mode")) {
+		cmd->state = DSI_CMD_SET_STATE_HS;
+		cmd->pack = true;
+#endif /* OPLUS_FEATURE_DISPLAY */
 	} else {
 		DSI_ERR("[%s] command state unrecognized-%s\n",
 		       cmd_set_state_map[type], state);
@@ -2373,6 +3228,13 @@ static int dsi_panel_parse_jitter_config(
 	return 0;
 }
 
+#ifdef OPLUS_FEATURE_DISPLAY
+__attribute__((weak)) int dsi_panel_parse_panel_power_cfg(struct dsi_panel *panel)
+{
+	return 0;
+}
+#endif /* OPLUS_FEATURE_DISPLAY */
+
 static int dsi_panel_parse_power_cfg(struct dsi_panel *panel)
 {
 	int rc = 0;
@@ -2441,7 +3303,13 @@ static int dsi_panel_parse_gpios(struct dsi_panel *panel)
 		DSI_DEBUG("[%s] reset gpio not set, rc=%d\n", panel->name,
 			panel->reset_config.reset_gpio);
 	}
-
+#ifdef OPLUS_FEATURE_DISPLAY
+	panel->reset_config.panel_tp_reset_gpio = utils->get_named_gpio(utils->data,
+					      "qcom,platform-tp-reset-gpio", 0);
+	if (!gpio_is_valid(panel->reset_config.panel_tp_reset_gpio)) {
+		DSI_DEBUG("[%s] failed get panel_tp_reset_gpio, rc=%d\n", panel->name, rc);
+	}
+#endif
 	panel->reset_config.disp_en_gpio = utils->get_named_gpio(utils->data,
 						"qcom,5v-boost-gpio",
 						0);
@@ -2498,6 +3366,9 @@ static int dsi_panel_parse_gpios(struct dsi_panel *panel)
 	if (!gpio_is_valid(panel->panel_test_gpio))
 		DSI_DEBUG("%s:%d panel test gpio not specified\n", __func__,
 			 __LINE__);
+#ifdef OPLUS_FEATURE_DISPLAY
+	oplus_panel_gpio_parse(panel);
+#endif /* OPLUS_FEATURE_DISPLAY */
 
 error:
 	return rc;
@@ -2603,6 +3474,14 @@ static int dsi_panel_parse_bl_config(struct dsi_panel *panel)
 	panel->bl_config.bl_inverted_dbv = utils->read_bool(utils->data,
 		"qcom,mdss-dsi-bl-inverted-dbv");
 
+#ifdef OPLUS_FEATURE_DISPLAY
+	rc = oplus_panel_parse_bl_config(panel);
+	if (rc) {
+		DSI_ERR("[%s] failed to parse oplus backlight config, rc=%d\n",
+			panel->name, rc);
+	}
+#endif /* OPLUS_FEATURE_DISPLAY */
+
 	state = utils->get_property(utils->data, "qcom,bl-dsc-cmd-state", NULL);
 	if (!state || !strcmp(state, "dsi_hs_mode"))
 		panel->bl_config.lp_mode = false;
@@ -2683,6 +3562,9 @@ static int dsi_panel_parse_phy_timing(struct dsi_display_mode *mode,
 				mode->timing.refresh_rate);
 		do_div(pixel_clk_khz, 1000);
 		mode->pixel_clk_khz = pixel_clk_khz;
+		DSI_INFO("h_total_dce=%llu, v_total=%u, refresh_rate=%u, pclk = %llu, h_total=%u \n",
+			dsi_h_total_dce(&mode->timing), DSI_V_TOTAL(&mode->timing),
+			mode->timing.refresh_rate, pixel_clk_khz, DSI_H_TOTAL(&mode->timing));
 	}
 
 	return rc;
@@ -2850,8 +3732,7 @@ static int dsi_panel_parse_dsc_params(struct dsi_display_mode *mode,
 		goto error;
 	}
 
-	rc = sde_dsc_populate_dsc_private_params(&priv_info->dsc, intf_width,
-			priv_info->widebus_support);
+	rc = sde_dsc_populate_dsc_private_params(&priv_info->dsc, intf_width, priv_info->widebus_support);
 	if (rc) {
 		DSI_DEBUG("failed populating other dsc params\n");
 		rc = -EINVAL;
@@ -3477,6 +4358,13 @@ int dsi_panel_parse_esd_reg_read_configs(struct dsi_panel *panel)
 		goto error1;
 	}
 
+#ifdef OPLUS_FEATURE_DISPLAY
+	rc = oplus_panel_parse_esd_reg_read_configs(panel);
+	if (rc) {
+		DSI_ERR("failed to parse oplus esd reg read config, rc=%d\n", rc);
+	}
+#endif /* OPLUS_FEATURE_DISPLAY */
+
 	if (dsi_panel_parse_esd_status_len(utils,
 		"qcom,mdss-dsi-panel-status-valid-params",
 			&panel->esd_config.status_valid_params,
@@ -3574,6 +4462,10 @@ static int dsi_panel_parse_esd_config(struct dsi_panel *panel)
 	esd_config->status_mode = ESD_MODE_MAX;
 	esd_config->esd_enabled = utils->read_bool(utils->data,
 		"qcom,esd-check-enabled");
+#ifdef OPLUS_FEATURE_DISPLAY
+	esd_config->esd_default_cmds_switch_enabled = utils->read_bool(utils->data,
+		"qcom,esd-check-default-cmds-switch-enabled");
+#endif /* OPLUS_FEATURE_DISPLAY */
 
 	if (!esd_config->esd_enabled)
 		return 0;
@@ -3595,7 +4487,14 @@ static int dsi_panel_parse_esd_config(struct dsi_panel *panel)
 			}
 		} else if (!strcmp(string, "esd_sw_sim_success")) {
 			esd_config->status_mode = ESD_MODE_SW_SIM_SUCCESS;
-		} else {
+		}
+#ifdef OPLUS_FEATURE_DISPLAY
+		else if (!strcmp(string, "mipi_err_check")) {
+			esd_config->status_mode = ESD_MODE_PANEL_MIPI_ERR_FLAG;
+		}
+#endif /* OPLUS_FEATURE_DISPLAY */
+		else {
+
 			DSI_ERR("No valid panel-status-check-mode string\n");
 			rc = -EINVAL;
 			goto error;
@@ -3621,7 +4520,11 @@ static int dsi_panel_parse_esd_config(struct dsi_panel *panel)
 	} else if (panel->esd_config.status_mode ==  ESD_MODE_SW_SIM_SUCCESS) {
 		esd_mode = "sim_success";
 	}
-
+#ifdef OPLUS_FEATURE_DISPLAY
+	else if (panel->esd_config.status_mode ==  ESD_MODE_PANEL_MIPI_ERR_FLAG) {
+		esd_mode = "mipi_err_check";
+	}
+#endif /* OPLUS_FEATURE_DISPLAY */
 	DSI_DEBUG("ESD enabled with mode: %s\n", esd_mode);
 
 	return 0;
@@ -4044,6 +4947,13 @@ struct dsi_panel *dsi_panel_get(struct device *parent,
 	if (!panel->name)
 		panel->name = DSI_PANEL_DEFAULT_LABEL;
 
+#ifdef OPLUS_FEATURE_DISPLAY_ADFR
+	oplus_adfr_init(panel);
+#endif /* OPLUS_FEATURE_DISPLAY_ADFR */
+
+#ifdef OPLUS_FEATURE_DISPLAY_ONSCREENFINGERPRINT
+	oplus_ofp_init(panel);
+#endif /* OPLUS_FEATURE_DISPLAY_ONSCREENFINGERPRINT */
 	/*
 	 * Set panel type to LCD as default.
 	 */
@@ -4104,6 +5014,20 @@ struct dsi_panel *dsi_panel_get(struct device *parent,
 		DSI_ERR("failed to parse panel gpios, rc=%d\n", rc);
 		goto error;
 	}
+#ifdef OPLUS_FEATURE_DISPLAY
+	rc = oplus_panel_parse_config(panel);
+	if (rc)
+		DSI_ERR("failed to parse panel config, rc=%d\n", rc);
+
+	rc = dsi_panel_parse_panel_power_cfg(panel);
+	if (rc)
+		DSI_DEBUG("failed to parse panel_power config, rc=%d\n", rc);
+
+	if (panel->oplus_priv.pwm_create_thread) {
+		panel->oplus_pwm_disable_duty_set_wq = create_singlethread_workqueue("oplus_pwm_disable_duty_set");
+		INIT_WORK(&panel->oplus_pwm_disable_duty_set_work, oplus_pwm_disable_duty_set_work_handler);
+	}
+#endif /* OPLUS_FEATURE_DISPLAY */
 
 	rc = panel->panel_ops.parse_power_cfg(panel);
 	if (rc)
@@ -4697,6 +5621,29 @@ int dsi_panel_get_mode(struct dsi_panel *panel,
 		rc = dsi_panel_parse_partial_update_caps(mode, utils);
 		if (rc)
 			DSI_ERR("failed to partial update caps, rc=%d\n", rc);
+#ifdef OPLUS_FEATURE_DISPLAY
+		rc = oplus_panel_parse_vsync_config(mode, utils);
+		if (rc) {
+			DSI_ERR("failed to parse vsync params, rc=%d\n", rc);
+			goto parse_fail;
+		}
+#endif /* OPLUS_FEATURE_DISPLAY */
+
+#ifdef OPLUS_FEATURE_DISPLAY_ADFR
+		rc = oplus_adfr_parse_dtsi_config(panel, mode, utils);
+		if (rc) {
+			ADFR_ERR("failed to parse adfr dtsi config, rc=%d\n", rc);
+		}
+#endif /* OPLUS_FEATURE_DISPLAY_ADFR */
+
+#ifdef OPLUS_FEATURE_DISPLAY_ONSCREENFINGERPRINT
+		if (oplus_ofp_is_supported()) {
+			rc = oplus_ofp_parse_dtsi_config(mode, utils);
+			if (rc) {
+				OFP_ERR("failed to parse ofp dtsi config, rc=%d\n", rc);
+			}
+		}
+#endif /* OPLUS_FEATURE_DISPLAY_ONSCREENFINGERPRINT */
 	}
 
 parse_fail:
@@ -4762,6 +5709,29 @@ int dsi_panel_pre_prepare(struct dsi_panel *panel)
 
 	mutex_lock(&panel->panel_lock);
 
+/*#ifdef OPLUS_FEATURE_TP_BASIC*/
+	if (!strcmp(panel->name, "nt36672c video mode dsi fhd 1080 panel") \
+		|| !strcmp(panel->name, "td4377 video mode dsi fhd 1080 panel")) {
+		if (gpio_is_valid(panel->reset_config.reset_gpio) && (true == is_pd_with_guesture)) {
+			rc = gpio_direction_output(panel->reset_config.reset_gpio, 0);
+			if (rc)
+				DSI_ERR("unable to set dir for reset gpio rc=%d", rc);
+			gpio_set_value(panel->reset_config.reset_gpio, 0);
+			usleep_range(9000, 10000);
+			DSI_INFO("[%s]: reset gpio 0", __func__);
+		}
+		if (true != is_pd_with_guesture || panel_esd_check_failed) {
+			DSI_INFO("[%s][TP]:set power_on, is_pd_with_guesture = false\n", __func__);
+			rc = dsi_pwr_enable_regulator(&panel->power_info, true);
+			if (rc) {
+				DSI_ERR("[%s] failed to enable vregs, rc=%d\n",
+						panel->name, rc);
+				goto error;
+			}
+		}
+	}
+/*#endif OPLUS_FEATURE_TP_BASIC*/
+
 	/* If LP11_INIT is set, panel will be powered up during prepare() */
 	if (panel->lp11_init)
 		goto error;
@@ -4788,6 +5758,10 @@ int dsi_panel_update_pps(struct dsi_panel *panel)
 		return -EINVAL;
 	}
 
+#if defined(PXLW_IRIS_DUAL)
+	if (iris_is_dual_supported() && panel->is_secondary)
+		return rc;
+#endif
 	mutex_lock(&panel->panel_lock);
 
 	priv_info = panel->cur_mode->priv_info;
@@ -4833,6 +5807,10 @@ int dsi_panel_set_lp1(struct dsi_panel *panel)
 		return -EINVAL;
 	}
 
+#ifdef OPLUS_FEATURE_DISPLAY
+	DSI_INFO("debug for dsi_panel_set_lp1\n");
+#endif /* OPLUS_FEATURE_DISPLAY */
+
 	mutex_lock(&panel->panel_lock);
 	if (!panel->panel_initialized)
 		goto exit;
@@ -4852,6 +5830,9 @@ int dsi_panel_set_lp1(struct dsi_panel *panel)
 	if (rc)
 		DSI_ERR("[%s] failed to send DSI_CMD_SET_LP1 cmd, rc=%d\n",
 		       panel->name, rc);
+#ifdef OPLUS_FEATURE_DISPLAY
+	__oplus_set_power_status(OPLUS_DISPLAY_POWER_DOZE);
+#endif /* OPLUS_FEATURE_DISPLAY */
 exit:
 	mutex_unlock(&panel->panel_lock);
 	return rc;
@@ -4874,6 +5855,9 @@ int dsi_panel_set_lp2(struct dsi_panel *panel)
 	if (rc)
 		DSI_ERR("[%s] failed to send DSI_CMD_SET_LP2 cmd, rc=%d\n",
 		       panel->name, rc);
+#ifdef OPLUS_FEATURE_DISPLAY
+	__oplus_set_power_status(OPLUS_DISPLAY_POWER_DOZE_SUSPEND);
+#endif /* OPLUS_FEATURE_DISPLAY */
 exit:
 	mutex_unlock(&panel->panel_lock);
 	return rc;
@@ -4887,6 +5871,10 @@ int dsi_panel_set_nolp(struct dsi_panel *panel)
 		DSI_ERR("invalid params\n");
 		return -EINVAL;
 	}
+
+#ifdef OPLUS_FEATURE_DISPLAY
+	DSI_INFO("debug for dsi_panel_set_nolp\n");
+#endif /* OPLUS_FEATURE_DISPLAY */
 
 	mutex_lock(&panel->panel_lock);
 	if (!panel->panel_initialized)
@@ -4904,6 +5892,10 @@ int dsi_panel_set_nolp(struct dsi_panel *panel)
 	if (rc)
 		DSI_ERR("[%s] failed to send DSI_CMD_SET_NOLP cmd, rc=%d\n",
 		       panel->name, rc);
+#ifdef OPLUS_FEATURE_DISPLAY
+	oplus_panel_set_aod_off_te_timestamp(panel);
+	__oplus_set_power_status(OPLUS_DISPLAY_POWER_ON);
+#endif /* OPLUS_FEATURE_DISPLAY */
 exit:
 	mutex_unlock(&panel->panel_lock);
 	return rc;
@@ -5045,6 +6037,9 @@ int dsi_panel_send_qsync_on_dcs(struct dsi_panel *panel,
 
 	mutex_lock(&panel->panel_lock);
 
+#ifdef OPLUS_FEATURE_DISPLAY_ADFR
+	OPLUS_ADFR_TRACE_INT("oplus_adfr_osync_mode_cmd", 1);
+#endif /* OPLUS_FEATURE_DISPLAY_ADFR */
 	DSI_DEBUG("ctrl:%d qsync on\n", ctrl_idx);
 	rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_QSYNC_ON);
 	if (rc)
@@ -5060,19 +6055,26 @@ int dsi_panel_send_qsync_off_dcs(struct dsi_panel *panel,
 {
 	int rc = 0;
 
+#ifdef OPLUS_FEATURE_DISPLAY_ADFR
+	if (!panel || !panel->cur_mode) {
+#else /* OPLUS_FEATURE_DISPLAY_ADFR */
 	if (!panel) {
+#endif /* OPLUS_FEATURE_DISPLAY_ADFR */
 		DSI_ERR("invalid params\n");
 		return -EINVAL;
 	}
 
 	mutex_lock(&panel->panel_lock);
 
+#ifdef OPLUS_FEATURE_DISPLAY_ADFR
+	OPLUS_ADFR_TRACE_INT("oplus_adfr_osync_mode_cmd", 0);
+	OPLUS_ADFR_TRACE_INT("oplus_adfr_min_fps_cmd", panel->cur_mode->timing.refresh_rate);
+#endif /* OPLUS_FEATURE_DISPLAY_ADFR */
 	DSI_DEBUG("ctrl:%d qsync off\n", ctrl_idx);
 	rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_QSYNC_OFF);
 	if (rc)
 		DSI_ERR("[%s] failed to send DSI_CMD_SET_QSYNC_OFF cmds rc=%d\n",
 		       panel->name, rc);
-
 	mutex_unlock(&panel->panel_lock);
 	return rc;
 }
@@ -5200,7 +6202,13 @@ int dsi_panel_switch_cmd_mode_in(struct dsi_panel *panel)
 int dsi_panel_switch(struct dsi_panel *panel)
 {
 	int rc = 0;
-
+#if defined(CONFIG_PXLW_IRIS)
+	enum dsi_cmd_set_type TIMING_SWITCH_TYPE_ID = DSI_CMD_SET_TIMING_SWITCH;
+	if (oplus_panel_pwm_onepulse_is_used(panel) &&
+		!strcmp(panel->name, "AA567 P 3 A0004 dsc cmd mode panel")) {
+		TIMING_SWITCH_TYPE_ID = DSI_CMD_TIMMING_PWM_SWITCH_ONEPULSE;
+	}
+#endif
 	if (!panel) {
 		DSI_ERR("Invalid params\n");
 		return -EINVAL;
@@ -5208,10 +6216,38 @@ int dsi_panel_switch(struct dsi_panel *panel)
 
 	mutex_lock(&panel->panel_lock);
 
+#ifdef OPLUS_FEATURE_DISPLAY
+	if (!strcmp(panel->name, "AA567 P 3 A0004 dsc cmd mode panel")) {
+		oplus_panel_switch_to_sync_te(panel);
+	}
+#endif /* OPLUS_FEATURE_DISPLAY */
+
+#if defined(CONFIG_PXLW_IRIS)
+	if (iris_is_chip_supported())
+		iris_pre_switch(panel, &panel->cur_mode->timing);
+	if (iris_is_chip_supported() && iris_is_pt_mode(panel)) {
+		rc = iris_switch(panel,
+				&panel->cur_mode->priv_info->cmd_sets[TIMING_SWITCH_TYPE_ID],
+				&panel->cur_mode->timing);
+	} else
+#endif
 	rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_TIMING_SWITCH);
 	if (rc)
 		DSI_ERR("[%s] failed to send DSI_CMD_SET_TIMING_SWITCH cmds, rc=%d\n",
 		       panel->name, rc);
+
+#ifdef OPLUS_FEATURE_DISPLAY_ADFR
+	oplus_adfr_status_reset(panel);
+	oplus_adfr_timing_te_source_vsync_switch(panel);
+	oplus_adfr_resolution_mux_vsync_switch(panel);
+#endif /* OPLUS_FEATURE_DISPLAY_ADFR */
+
+#ifdef OPLUS_FEATURE_DISPLAY
+	/* pwm switch due to backlight change*/
+	if (panel->pwm_params.pwm_switch_support) {
+		oplus_panel_pwm_switch_timing_switch(panel);
+	}
+#endif /* OPLUS_FEATURE_DISPLAY */
 
 	mutex_unlock(&panel->panel_lock);
 	return rc;
@@ -5246,6 +6282,10 @@ int dsi_panel_enable(struct dsi_panel *panel)
 		return -EINVAL;
 	}
 
+
+#ifdef OPLUS_FEATURE_DISPLAY
+	DSI_INFO("%s\n", __func__);
+#endif /* OPLUS_FEATURE_DISPLAY */
 	mutex_lock(&panel->panel_lock);
 
 	rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_ON);
@@ -5272,6 +6312,54 @@ int dsi_panel_enable(struct dsi_panel *panel)
 	}
 	panel->panel_initialized = true;
 
+#ifdef OPLUS_FEATURE_DISPLAY_ADFR
+	oplus_adfr_status_reset(panel);
+#endif /* OPLUS_FEATURE_DISPLAY_ADFR */
+
+#ifdef OPLUS_FEATURE_DISPLAY
+	/* send pwm turbo dcs */
+	if (oplus_panel_pwm_turbo_is_enabled(panel)) {
+		oplus_panel_send_pwm_turbo_dcs_unlock(panel, true);
+	}
+
+	if (panel->oplus_priv.ffc_enabled) {
+		oplus_panel_set_ffc_mode_unlock(panel);
+	}
+
+	if (panel->pwm_params.directional_onepulse_switch
+		&& oplus_panel_pwm_onepulse_is_enabled(panel)) {
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_POWER_ON_PWM_SWITCH_ONEPULSE);
+		panel->pwm_params.oplus_pwm_switch_state = PWM_SWITCH_DC_STATE;
+		if (rc)
+			DSI_ERR("[%s] failed to send DSI_CMD_POWER_ON_PWM_SWITCH_HIGH cmds rc=%d\n",
+				panel->name, rc);
+	}
+
+	if (panel->pwm_params.pwm_switch_support_extend_mode) {
+		if (panel->pwm_params.oplus_dynamic_pulse == ONE_ONE_PULSE) {
+			dsi_panel_tx_cmd_set(panel, DSI_CMD_POWER_ON_PWM_SWITCH_ONEPULSE);
+		}
+	} else if (panel->pwm_params.pwm_switch_support_dc
+		&& oplus_panel_pwm_onepulse_is_enabled(panel)) {
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_POWER_ON_PWM_SWITCH_ONEPULSE);
+		if (rc)
+			DSI_ERR("[%s] failed to send DSI_CMD_POWER_ON_PWM_SWITCH_HIGH cmds rc=%d\n",
+				panel->name, rc);
+	}
+
+	rc = dsi_panel_seed_mode(panel, __oplus_get_seed_mode());
+	if (rc) {
+		DSI_ERR("Failed to set seed mode: %d\n", __oplus_get_seed_mode());
+		goto error;
+	}
+
+#endif /* OPLUS_FEATURE_DISPLAY */
+#ifdef OPLUS_FEATURE_DISPLAY
+	panel->need_power_on_backlight = true;
+	__oplus_set_power_status(OPLUS_DISPLAY_POWER_ON);
+	panel->power_mode = SDE_MODE_DPMS_ON;
+#endif /* OPLUS_FEATURE_DISPLAY */
+
 error:
 	mutex_unlock(&panel->panel_lock);
 	return rc;
@@ -5285,6 +6373,12 @@ int dsi_panel_post_enable(struct dsi_panel *panel)
 		DSI_ERR("invalid params\n");
 		return -EINVAL;
 	}
+#ifdef OPLUS_FEATURE_DISPLAY
+	/* initialize panel status */
+	oplus_panel_init(panel);
+	/* Force update of demurra2 offset from UEFI stage to Kernel stage or panel power on*/
+	oplus_panel_need_to_set_demura2_offset(panel);
+#endif /* OPLUS_FEATURE_DISPLAY */
 
 	mutex_lock(&panel->panel_lock);
 
@@ -5334,6 +6428,10 @@ int dsi_panel_disable(struct dsi_panel *panel)
 		return -EINVAL;
 	}
 
+#ifdef OPLUS_FEATURE_DISPLAY
+	DSI_INFO("%s\n", __func__);
+#endif /* OPLUS_FEATURE_DISPLAY */
+
 	mutex_lock(&panel->panel_lock);
 
 	/* Avoid sending panel off commands when ESD recovery is underway */
@@ -5360,7 +6458,12 @@ int dsi_panel_disable(struct dsi_panel *panel)
 			rc = 0;
 		}
 	}
+
 	panel->panel_initialized = false;
+#ifdef OPLUS_FEATURE_DISPLAY
+	__oplus_set_power_status(OPLUS_DISPLAY_POWER_OFF);
+	oplus_global_hbm_flags = 0;
+#endif /* OPLUS_FEATURE_DISPLAY */
 	panel->power_mode = SDE_MODE_DPMS_OFF;
 
 	mutex_unlock(&panel->panel_lock);
@@ -5384,6 +6487,19 @@ int dsi_panel_unprepare(struct dsi_panel *panel)
 		       panel->name, rc);
 		goto error;
 	}
+
+/*#ifdef OPLUS_FEATURE_TP_BASIC*/
+	if (!strcmp(panel->name, "nt36672c video mode dsi fhd 1080 panel") \
+		|| !strcmp(panel->name, "td4377 video mode dsi fhd 1080 panel")) {
+		if ((tp_gesture_enable_notifier && (1 != tp_gesture_enable_notifier(0))) || (1 == shutdown_flag)) {
+			DSI_INFO("[%s][TP] tp gesture is disable, notify touch driver to set reset 0\n", __func__);
+			OPLUS_PANEL_EVENT_NOTIFY(0, DRM_PANEL_EVENT_FOR_TOUCH, 0x12); //LCD_CTL_RST_OFF
+			usleep_range(2000, 3000);
+			if (gpio_is_valid(panel->reset_config.reset_gpio))
+				gpio_set_value(panel->reset_config.reset_gpio, 0);
+		}
+	}
+/*#endif OPLUS_FEATURE_TP_BASIC*/
 
 error:
 	mutex_unlock(&panel->panel_lock);

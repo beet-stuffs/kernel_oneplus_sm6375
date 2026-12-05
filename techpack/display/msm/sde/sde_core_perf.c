@@ -1136,6 +1136,9 @@ void sde_core_perf_crtc_update(struct drm_crtc *crtc,
 			SDE_ERROR("failed to set %s clock rate %llu\n",
 					kms->perf.clk_name, clk_rate);
 			mutex_unlock(&sde_core_perf_lock);
+			#ifdef OPLUS_FEATURE_DISPLAY
+			oplus_sde_evtlog_dump_all();
+			#endif /* OPLUS_FEATURE_DISPLAY */
 			return;
 		}
 
