@@ -381,6 +381,9 @@ int cam_eeprom_parse_dt(struct cam_eeprom_ctrl_t *e_ctrl)
 	}
 
 	rc = cam_sensor_util_regulator_powerup(soc_info);
+ #ifdef OPLUS_FEATURE_CAMERA_COMMON
+	cam_eeprom_parse_dt_oem(e_ctrl, of_node);
+ #endif
 
 	return rc;
 }

@@ -11,6 +11,18 @@
 #include "camera_main.h"
 #include "cam_compat.h"
 #include "cam_mem_mgr_api.h"
+#ifndef OPLUS_FEATURE_CAMERA_COMMON
+#define OPLUS_FEATURE_CAMERA_COMMON
+#endif
+
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+#include <media/cam_sensor.h>
+#include <media/cam_defs.h>
+#include "oplus_cam_sensor_dev.h"
+static unsigned int is_ftm_current_test = 0;
+#include "cam_compat.h"
+static bool gProbe_done;
+#endif
 
 static int cam_sensor_subdev_close_internal(struct v4l2_subdev *sd,
 	struct v4l2_subdev_fh *fh)
@@ -24,7 +36,14 @@ static int cam_sensor_subdev_close_internal(struct v4l2_subdev *sd,
 	}
 
 	mutex_lock(&(s_ctrl->cam_sensor_mutex));
-	cam_sensor_shutdown(s_ctrl);
+
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+        if (!is_ftm_current_test) {
+            cam_sensor_shutdown(s_ctrl);
+        }
+#else
+        cam_sensor_shutdown(s_ctrl);
+#endif /*OPLUS_FEATURE_CAMERA_COMMON*/
 	mutex_unlock(&(s_ctrl->cam_sensor_mutex));
 
 	return 0;
@@ -57,6 +76,22 @@ static long cam_sensor_subdev_ioctl(struct v4l2_subdev *sd,
 			CAM_ERR(CAM_SENSOR,
 				"Failed in Driver cmd: %d", rc);
 		break;
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+	case VIDIOC_CAM_FTM_POWNER_DOWN:
+	case VIDIOC_CAM_FTM_POWNER_UP:{
+		rc = oplus_cam_sensor_subdev_ioctl(sd, cmd, arg, &is_ftm_current_test);
+		break;
+	}
+	case VIDIOC_CAM_SENSOR_STATR:
+		rc = cam_sensor_start(s_ctrl, VIDIOC_CAM_SENSOR_STATR);
+        break;
+	case VIDIOC_CAM_SENSOR_STATR_NO_WRITE_IZOOM:
+		rc = cam_sensor_start(s_ctrl, VIDIOC_CAM_SENSOR_STATR_NO_WRITE_IZOOM);
+		break;
+	case VIDIOC_CAM_SENSOR_STOP:
+		rc = cam_sensor_stop(s_ctrl);
+		break;
+#endif /*OPLUS_FEATURE_CAMERA_COMMON*/
 	case CAM_SD_SHUTDOWN:
 		if (!cam_req_mgr_is_shutdown()) {
 			CAM_ERR(CAM_CORE, "SD shouldn't come from user space");
@@ -221,6 +256,13 @@ static int32_t cam_sensor_driver_i2c_probe(struct i2c_client *client,
 	INIT_LIST_HEAD(&(s_ctrl->i2c_data.reg_bank_unlock_settings.list_head));
 	INIT_LIST_HEAD(&(s_ctrl->i2c_data.reg_bank_lock_settings.list_head));
 	INIT_LIST_HEAD(&(s_ctrl->i2c_data.read_settings.list_head));
+
+	#ifdef OPLUS_FEATURE_CAMERA_COMMON
+	mutex_init(&(s_ctrl->sensor_power_state_mutex));
+	mutex_init(&(s_ctrl->sensor_initsetting_mutex));
+	s_ctrl->sensor_power_state = CAM_SENSOR_POWER_OFF;
+	s_ctrl->sensor_initsetting_state = CAM_SENSOR_SETTING_WRITE_INVALID;
+	#endif // OPLUS_FEATURE_CAMERA_COMMON
 
 	for (i = 0; i < MAX_PER_FRAME_ARRAY; i++) {
 		INIT_LIST_HEAD(&(s_ctrl->i2c_data.per_frame[i].list_head));
@@ -442,6 +484,9 @@ static int32_t cam_sensor_driver_platform_probe(
 	if (rc)
 		CAM_ERR(CAM_SENSOR, "failed to add component rc: %d", rc);
 
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+		gProbe_done = true;
+#endif
 	return rc;
 }
 
@@ -475,6 +520,10 @@ static struct i2c_driver cam_sensor_driver_i2c = {
 int cam_sensor_driver_init(void)
 {
 	int32_t rc = 0;
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+		void *drv_ptr = NULL;
+		gProbe_done = false;
+#endif
 
 	rc = platform_driver_register(&cam_sensor_platform_driver);
 	if (rc < 0) {
@@ -486,6 +535,14 @@ int cam_sensor_driver_init(void)
 	rc = i2c_add_driver(&cam_sensor_driver_i2c);
 	if (rc)
 		CAM_ERR(CAM_SENSOR, "i2c_add_driver failed rc = %d", rc);
+
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+		if (gProbe_done == false) {
+			CAM_ERR(CAM_SENSOR, "%s deferred probe", cam_sensor_platform_driver.driver.name);
+			drv_ptr = (void*)&(cam_sensor_platform_driver.driver);
+			dev_defer_supplier_debug(drv_ptr);
+		}
+#endif
 
 	return rc;
 }

@@ -10,6 +10,9 @@
 #include "cam_res_mgr_api.h"
 #include <dt-bindings/msm-camera.h>
 #include "cam_mem_mgr_api.h"
+#ifndef OPLUS_FEATURE_CAMERA_COMMON
+#define OPLUS_FEATURE_CAMERA_COMMON
+#endif
 
 void cam_flash_put_source_node_data(struct cam_flash_ctrl *fctrl)
 {
@@ -75,6 +78,15 @@ static int32_t cam_get_source_node_info(
 
 	soc_private->is_wled_flash =
 		of_property_read_bool(of_node, "wled-flash-support");
+/*Add by zhangming @ Camera 2022/05/16 for seprate pm8008 and wl2868c*/
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+	fctrl->flash_index = -1;
+	fctrl->pmic_pm8008 =
+		of_property_read_bool(of_node, "pmic-pm8008");
+	CAM_ERR(CAM_FLASH, "flash pmic pm8008 %d", fctrl->pmic_pm8008);
+	rc = of_property_read_u32(of_node, "flash-index", &fctrl->flash_index);
+	CAM_ERR(CAM_FLASH, "flash index %d", fctrl->flash_index);
+#endif
 
 	rc = of_property_read_u32(of_node, "flash-type", &soc_private->flash_type);
 	if (rc) {
@@ -85,7 +97,11 @@ static int32_t cam_get_source_node_info(
 
 	switch_src_node = of_parse_phandle(of_node, "switch-source", 0);
 	if (!switch_src_node) {
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+		CAM_INFO(CAM_FLASH, "switch_src_node NULL");
+#else
 		CAM_WARN(CAM_FLASH, "switch_src_node NULL");
+#endif
 	} else {
 		rc = of_property_read_string(switch_src_node,
 			"qcom,default-led-trigger",
@@ -295,6 +311,14 @@ int cam_flash_get_dt_data(struct cam_flash_ctrl *fctrl,
 		rc = -ENOMEM;
 		goto release_soc_res;
 	}
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+	// add for sc6607
+	if (fctrl->io_master_info.master_type == I2C_MASTER) {
+		of_node = soc_info->dev->of_node;
+	} else {
+		of_node = fctrl->pdev->dev.of_node;
+	}
+#endif
 
 	if (fctrl->of_node == NULL) {
 		CAM_ERR(CAM_FLASH, "device node is NULL");
@@ -303,6 +327,19 @@ int cam_flash_get_dt_data(struct cam_flash_ctrl *fctrl,
 	}
 
 	of_node = fctrl->of_node;
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+	rc = of_property_read_string(of_node, "qcom,flash-name",
+		&fctrl->flash_name);
+	if (rc < 0) {
+		pr_err("get flash_name failed rc %d\n", rc);
+	}
+	fctrl->flash_current = 0;
+	rc = of_property_read_u32(of_node, "qcom,flash-current",
+		&fctrl->flash_current);
+	if (rc < 0) {
+		pr_err("get flash_current failed rc %d\n", rc);
+	}
+#endif
 
 	rc = cam_soc_util_get_dt_properties(soc_info);
 	if (rc) {

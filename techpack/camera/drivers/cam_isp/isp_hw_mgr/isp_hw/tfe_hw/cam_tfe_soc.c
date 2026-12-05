@@ -10,6 +10,10 @@
 #include "cam_debug_util.h"
 #include "cam_mem_mgr_api.h"
 
+#ifndef OPLUS_FEATURE_CAMERA_COMMON
+#define OPLUS_FEATURE_CAMERA_COMMON
+#endif
+
 static bool cam_tfe_cpas_cb(uint32_t client_handle, void *userdata,
 	struct cam_cpas_irq_data *irq_data)
 {
@@ -69,7 +73,11 @@ clk_option:
 	rc = cam_soc_util_get_option_clk_by_name(soc_info, CAM_TFE_DSP_CLK_NAME,
 		&soc_private->dsp_clk_index);
 	if (rc)
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+		CAM_INFO(CAM_ISP, "Option clk get failed with rc %d", rc);
+#else
 		CAM_WARN(CAM_ISP, "Option clk get failed with rc %d", rc);
+#endif
 
 	rc = cam_soc_util_request_platform_resource(soc_info, tfe_irq_handler,
 		irq_data);

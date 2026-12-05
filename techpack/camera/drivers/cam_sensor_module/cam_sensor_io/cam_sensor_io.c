@@ -6,6 +6,10 @@
 #include "cam_sensor_io.h"
 #include "cam_sensor_i2c.h"
 
+#ifndef OPLUS_FEATURE_CAMERA_COMMON
+#define OPLUS_FEATURE_CAMERA_COMMON
+#endif
+
 int32_t camera_io_dev_poll(struct camera_io_master *io_master_info,
 	uint32_t addr, uint16_t data, uint32_t data_mask,
 	enum camera_sensor_i2c_type addr_type,
@@ -129,6 +133,27 @@ int32_t camera_io_dev_write(struct camera_io_master *io_master_info,
 		CAM_ERR(CAM_SENSOR, "Invalid Register Settings");
 		return -EINVAL;
 	}
+
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+	CAM_DBG(CAM_SENSOR, "master_type: %d, register_addr: %x, value_to_write:%d",
+			io_master_info->master_type,
+			write_setting->reg_setting->reg_addr,
+			write_setting->reg_setting->reg_data);
+	if (write_setting->reg_setting->reg_addr == 0xD004 && write_setting->reg_setting->reg_data == 0x9785) {
+		int32_t rc = 0;
+		rc = camera_io_dev_read(io_master_info,
+								write_setting->reg_setting->reg_addr,
+								&(write_setting->reg_setting->reg_data),
+								CAMERA_SENSOR_I2C_TYPE_WORD,
+								CAMERA_SENSOR_I2C_TYPE_WORD);
+		if(rc < 0) {
+			CAM_ERR(CAM_SENSOR, "camera_io_dev_read Reg_addr: 0xD004 fail!");
+		} else {
+			CAM_DBG(CAM_SENSOR, "camera_io_dev_read Reg_addr:, value= %d", write_setting->reg_setting->reg_data);
+		}
+		return rc;
+	}
+#endif
 
 	if (io_master_info->master_type == CCI_MASTER) {
 		return cam_cci_i2c_write_table(io_master_info,

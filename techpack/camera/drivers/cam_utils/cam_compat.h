@@ -125,5 +125,8 @@ static int32_t cam_eeprom_spi_driver_remove(struct spi_device *sdev);
 #endif
 
 int cam_get_subpart_info(uint32_t *part_info, uint32_t max_num_cam);
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+void dev_defer_supplier_debug(void *drv_ptr);
+#endif
 
 #endif /* _CAM_COMPAT_H_ */

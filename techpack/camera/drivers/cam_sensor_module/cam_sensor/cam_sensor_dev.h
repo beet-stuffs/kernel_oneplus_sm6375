@@ -28,6 +28,9 @@
 
 #define NUM_MASTERS 2
 #define NUM_QUEUES 2
+#ifndef OPLUS_FEATURE_CAMERA_COMMON
+#define OPLUS_FEATURE_CAMERA_COMMON
+#endif
 
 #undef CDBG
 #ifdef CAM_SENSOR_DEBUG
@@ -45,6 +48,18 @@ enum cam_sensor_state_t {
 	CAM_SENSOR_CONFIG,
 	CAM_SENSOR_START,
 };
+
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+enum cam_sensor_power_state {
+	CAM_SENSOR_POWER_OFF,
+	CAM_SENSOR_POWER_ON,
+};
+
+enum cam_sensor_setting_state {
+	CAM_SENSOR_SETTING_WRITE_INVALID,
+	CAM_SENSOR_SETTING_WRITE_SUCCESS,
+};
+#endif /*OPLUS_FEATURE_CAMERA_COMMON*/
 
 /**
  * struct sensor_intf_params
@@ -132,6 +147,14 @@ struct cam_sensor_ctrl_t {
 	uint16_t pipeline_delay;
 	uint32_t batch_number;
 	uint32_t probe_sensor_slave_addr;
+	#ifdef OPLUS_FEATURE_CAMERA_COMMON
+	struct mutex sensor_power_state_mutex;
+	struct mutex sensor_initsetting_mutex;
+	enum cam_sensor_power_state sensor_power_state;
+	enum cam_sensor_setting_state sensor_initsetting_state;
+	struct task_struct *sensor_open_thread;
+	unsigned int camera_sensor_cmd;
+	#endif /*OPLUS_FEATURE_CAMERA_COMMON*/
 };
 
 /**
