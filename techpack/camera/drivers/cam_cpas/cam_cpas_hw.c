@@ -2774,8 +2774,10 @@ int cam_cpas_hw_probe(struct platform_device *pdev,
 
 	rc = cam_get_subpart_info(&soc_private->part_info, CAM_CPAS_CAMERA_INSTANCES);
 	if (rc) {
-		CAM_ERR(CAM_CPAS, "Failed to get subpart_info, rc = %d", rc);
-		goto disable_soc_res;
+		/* older boot firmware lists no camera parts: all are present */
+		CAM_WARN(CAM_CPAS, "No subpart_info, rc = %d", rc);
+		soc_private->part_info = 0;
+		rc = 0;
 	}
 
 	rc = cam_cpas_soc_disable_resources(&cpas_hw->soc_info, true, true);
