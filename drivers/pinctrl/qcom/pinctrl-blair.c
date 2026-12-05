@@ -1607,7 +1607,7 @@ static const struct msm_pingroup blair_groups[] = {
 
 /* 56 and 57 are not reserved here: oscar's touch controller SPI uses them. */
 static const int blair_reserved_gpios[] = {
-	13, 14, 15, 16, 17, 45, 46, 48, -1
+	13, 14, 15, 16, -1
 };
 
 static const struct msm_gpio_wakeirq_map blair_mpm_map[] = {
