@@ -861,49 +861,49 @@ static int cam_ois_pkt_parse(struct cam_ois_ctrl_t *o_ctrl, void *arg)
                     if (rc < 0) {
                         CAM_ERR(CAM_OIS, "cannot read data rc: %d", rc);
                         delete_request(&i2c_read_settings);
-                        goto config_buf_free;
+                        goto end;
                     }
                 }else if(o_ctrl->ois_eis_function == 2) {
                     rc = OIS_READ_HALL_DATA_TO_UMD_NEW(o_ctrl,&i2c_read_settings);
                     if (rc < 0) {
                         CAM_ERR(CAM_OIS, "cannot read data rc: %d", rc);
                         delete_request(&i2c_read_settings);
-                        goto config_buf_free;
+                        goto end;
                     }
                 }else if(o_ctrl->ois_eis_function == 3) {
                     rc = OIS_READ_HALL_DATA_TO_UMD_129(o_ctrl,&i2c_read_settings);
                     if (rc < 0) {
                         CAM_ERR(CAM_OIS, "cannot read data rc: %d", rc);
                         delete_request(&i2c_read_settings);
-                        goto config_buf_free;
+                        goto end;
                     }
                 }else if(o_ctrl->ois_eis_function == 4) {
                     rc = OIS_READ_HALL_DATA_TO_UMD_TELE124(o_ctrl,&i2c_read_settings);
                     if (rc < 0) {
                         CAM_ERR(CAM_OIS, "cannot read data rc: %d", rc);
                         delete_request(&i2c_read_settings);
-                        goto config_buf_free;
+                        goto end;
                     }
                 }else if(o_ctrl->ois_eis_function == 5) {
                     rc = OIS_READ_HALL_DATA_TO_UMD_Bu24721(o_ctrl,&i2c_read_settings);
                     if (rc < 0) {
                         CAM_ERR(CAM_OIS, "cannot read data rc: %d", rc);
                         delete_request(&i2c_read_settings);
-                        goto config_buf_free;
+                        goto end;
                     }
                 }else if(o_ctrl->ois_eis_function == 6) {
                     rc = OIS_READ_HALL_DATA_TO_UMD_SEM1217S(o_ctrl,&i2c_read_settings);
                     if (rc < 0) {
                         CAM_ERR(CAM_OIS, "cannot read data rc: %d", rc);
                         delete_request(&i2c_read_settings);
-                        goto config_buf_free;
+                        goto end;
                     }
                 }else if(o_ctrl->ois_eis_function == 7) {
                     rc = OIS_READ_HALL_DATA_TO_UMD_DW9786(o_ctrl,&i2c_read_settings);
                     if (rc < 0) {
                         CAM_ERR(CAM_OIS, "cannot read data rc: %d", rc);
                         delete_request(&i2c_read_settings);
-                        goto config_buf_free;
+                        goto end;
                     }
                 }else {
                     rc = cam_sensor_i2c_read_data(
@@ -912,7 +912,7 @@ static int cam_ois_pkt_parse(struct cam_ois_ctrl_t *o_ctrl, void *arg)
                     if (rc < 0) {
                         CAM_ERR(CAM_OIS, "cannot read data rc: %d", rc);
                         delete_request(&i2c_read_settings);
-                        goto config_buf_free;
+                        goto end;
                     }
                 }
 #else
