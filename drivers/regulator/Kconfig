@@ -1695,4 +1695,9 @@ config VIRTIO_REGULATOR
 	  regulator for pass through peripheral devices via regulator backend in
 	  host.
 
+#ifdef OPLUS_FEATURE_PMIC
+source "drivers/regulator/camera_wl2868c/Kconfig"
+source "drivers/regulator/camera_aw37004/Kconfig"
+#endif /* OPLUS_FEATURE_PMIC */
+
 endif

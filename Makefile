@@ -1133,6 +1133,17 @@ include-$(CONFIG_KCOV)		+= scripts/Makefile.kcov
 include-$(CONFIG_RANDSTRUCT)	+= scripts/Makefile.randstruct
 include-$(CONFIG_GCC_PLUGINS)	+= scripts/Makefile.gcc-plugins
 
+# Oplus charger code in the imported drivers is behind this macro.
+KBUILD_CFLAGS += -DOPLUS_FEATURE_CHG_BASIC
+KBUILD_CPPFLAGS += -DOPLUS_FEATURE_CHG_BASIC
+CFLAGS_KERNEL += -DOPLUS_FEATURE_CHG_BASIC
+CFLAGS_MODULE += -DOPLUS_FEATURE_CHG_BASIC
+# Oplus display code in the imported drivers is behind this macro.
+KBUILD_CFLAGS += -DOPLUS_FEATURE_DISPLAY
+KBUILD_CPPFLAGS += -DOPLUS_FEATURE_DISPLAY
+CFLAGS_KERNEL += -DOPLUS_FEATURE_DISPLAY
+CFLAGS_MODULE += -DOPLUS_FEATURE_DISPLAY
+
 include $(addprefix $(srctree)/, $(include-y))
 
 # scripts/Makefile.gcc-plugins is intentionally included last.
