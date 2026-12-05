@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Copyright (c) 2017-2021, The Linux Foundation. All rights reserved.
+ * Copyright (c) 2017-2022, The Linux Foundation. All rights reserved.
  * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
@@ -11,7 +11,7 @@
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/mutex.h>
-#include <linux/spinlock_types.h>
+#include <linux/spinlock.h>
 #include <linux/workqueue.h>
 #include <linux/timer.h>
 #include <linux/bitops.h>
@@ -20,6 +20,7 @@
 #include <media/cam_defs.h>
 #include <media/cam_ope.h>
 #include <media/cam_cpas.h>
+#include <linux/math64.h>
 
 #include "cam_sync_api.h"
 #include "cam_packet_util.h"
@@ -43,6 +44,7 @@
 #include "ope_dev_intf.h"
 #include "cam_compat.h"
 #include "ope_core.h"
+#include "cam_mem_mgr_api.h"
 
 static struct cam_ope_hw_mgr *ope_hw_mgr;
 
@@ -126,7 +128,7 @@ static int cam_ope_mgr_process_cmd(void *priv, void *data)
 
 	if (task_data->req_id <= ctx_data->last_flush_req) {
 		CAM_WARN(CAM_OPE,
-			"request %lld has been flushed, reject packet",
+			"request %lld has been flushed, last flush req %lld, reject packet",
 			task_data->req_id, ctx_data->last_flush_req);
 		mutex_unlock(&hw_mgr->hw_mgr_mutex);
 		return -EINVAL;
@@ -186,7 +188,8 @@ static void cam_ope_free_io_config(struct cam_ope_request *req)
 	for (i = 0; i < OPE_MAX_BATCH_SIZE; i++) {
 		for (j = 0; j < OPE_MAX_IO_BUFS; j++) {
 			if (req->io_buf[i][j]) {
-				cam_free_clear((void *)req->io_buf[i][j]);
+				CAM_MEM_ZFREE((void *)req->io_buf[i][j],
+						sizeof(struct ope_io_buf));
 				req->io_buf[i][j] = NULL;
 			}
 		}
@@ -391,7 +394,7 @@ static int cam_ope_dump_hang_patches(struct cam_packet *packet,
 
 	for (i = 0; i < packet->num_patches; i++) {
 		rc = cam_mem_get_io_buf(patch_desc[i].src_buf_hdl,
-			iommu_hdl, &iova_addr, &src_buf_size, NULL, NULL);
+			iommu_hdl, &iova_addr, &src_buf_size);
 		if (rc < 0) {
 			CAM_ERR(CAM_UTIL,
 				"get src buf address failed for handle 0x%x",
@@ -421,7 +424,7 @@ static int cam_ope_dump_direct(struct ope_cmd_buf_info *cmd_buf_info,
 	int rc = 0;
 
 	rc = cam_mem_get_io_buf(cmd_buf_info->mem_handle,
-		ope_hw_mgr->iommu_hdl, &iova_addr, &size, NULL, NULL);
+		ope_hw_mgr->iommu_hdl, &iova_addr, &size);
 	if (rc < 0) {
 		CAM_ERR(CAM_UTIL, "get cmd buf addressfailed for handle 0x%x",
 			cmd_buf_info->mem_handle);
@@ -488,7 +491,7 @@ static int cam_ope_mgr_put_cmd_buf(struct cam_packet *packet)
 		cam_mem_put_cpu_buf(cmd_desc[i].mem_handle);
 	}
 
-	return 0;
+	return rc;
 }
 
 static int cam_ope_dump_indirect(struct ope_cmd_buf_info *cmd_buf_info,
@@ -530,7 +533,7 @@ put_buf:
 	return rc;
 }
 
-static int cam_ope_mgr_dump_cmd_buf(uint32_t *frame_process_addr,
+static int cam_ope_mgr_dump_cmd_buf(uintptr_t frame_process_addr,
 	struct cam_ope_hang_dump *dump)
 {
 	int rc = 0;
@@ -560,7 +563,7 @@ static int cam_ope_mgr_dump_cmd_buf(uint32_t *frame_process_addr,
 	return rc;
 }
 
-static int cam_ope_mgr_dump_frame_set(uint32_t *frame_process_addr,
+static int cam_ope_mgr_dump_frame_set(uintptr_t frame_process_addr,
 	struct cam_ope_hang_dump *dump)
 {
 	int i, j, rc = 0;
@@ -579,7 +582,7 @@ static int cam_ope_mgr_dump_frame_set(uint32_t *frame_process_addr,
 		for (i = 0; i < frame_process->frame_set[j].num_io_bufs; i++) {
 			io_buf = &frame_process->frame_set[j].io_buf[i];
 			rc = cam_mem_get_io_buf(io_buf->mem_handle[0],
-				ope_hw_mgr->iommu_hdl, &iova_addr, &size, NULL, NULL);
+				ope_hw_mgr->iommu_hdl, &iova_addr, &size);
 			if (rc) {
 				CAM_ERR(CAM_OPE, "get io buf fail 0x%x",
 					io_buf->mem_handle[0]);
@@ -620,14 +623,13 @@ static int cam_ope_dump_frame_process(struct cam_packet *packet,
 	size_t len;
 	struct cam_cmd_buf_desc *cmd_desc = NULL;
 	uintptr_t cpu_addr = 0;
-	uint32_t *cpu_addr_local = NULL, *cpu_addr_u = NULL;
 
 	cmd_desc = (struct cam_cmd_buf_desc *)
 		((uint32_t *) &packet->payload + packet->cmd_buf_offset/4);
 	for (i = 0; i < packet->num_cmd_buf; i++) {
 		rc = cam_packet_util_validate_cmd_desc(&cmd_desc[i]);
 		if (rc)
-			return rc;
+			goto put_cmd_buf;
 
 		if (cmd_desc[i].type != CAM_CMD_BUF_GENERIC ||
 			cmd_desc[i].meta_data == OPE_CMD_META_GENERIC_BLOB)
@@ -637,29 +639,28 @@ static int cam_ope_dump_frame_process(struct cam_packet *packet,
 		if (rc || !cpu_addr || !len) {
 			CAM_ERR(CAM_OPE, "get cmd buf failed %x",
 				cmd_desc[i].mem_handle);
-			return rc;
+			goto put_cmd_buf;
 		}
 		if ((len <= cmd_desc[i].offset) ||
 			(cmd_desc[i].size < cmd_desc[i].length) ||
 			((len - cmd_desc[i].offset) <
 			cmd_desc[i].length)) {
 			CAM_ERR(CAM_OPE, "Invalid offset or length");
-			return -EINVAL;
+			goto put_cmd_buf;
 		}
 
-		cpu_addr_u = (uint32_t *)(((uint8_t *)cpu_addr) + cmd_desc[i].offset);
-		cam_common_mem_kdup((void **)&cpu_addr_local, cpu_addr_u, cmd_desc[i].size);
+		cpu_addr = cpu_addr + cmd_desc[i].offset;
 		break;
 	}
 
-	if (!cpu_addr_u) {
+	if (!cpu_addr) {
 		CAM_ERR(CAM_OPE, "invalid number of cmd buf");
-		return -EINVAL;
+		goto put_cmd_buf;
 	}
 
-	cam_ope_mgr_dump_cmd_buf(cpu_addr_local, dump);
-	cam_ope_mgr_dump_frame_set(cpu_addr_local, dump);
-	cam_common_mem_free(cpu_addr_local);
+	cam_ope_mgr_dump_cmd_buf(cpu_addr, dump);
+	cam_ope_mgr_dump_frame_set(cpu_addr, dump);
+put_cmd_buf:
 	cam_ope_mgr_put_cmd_buf(packet);
 	return rc;
 }
@@ -675,7 +676,7 @@ static int cam_ope_dump_bls(struct cam_ope_request *ope_req,
 	cdm_cmd = ope_req->cdm_cmd;
 	for (i = 0; i < cdm_cmd->cmd_arrary_count; i++) {
 		rc = cam_mem_get_io_buf(cdm_cmd->cmd[i].bl_addr.mem_handle,
-				ope_hw_mgr->iommu_hdl, &iova_addr, &size, NULL, NULL);
+				ope_hw_mgr->iommu_hdl, &iova_addr, &size);
 		if (rc) {
 			CAM_ERR(CAM_OPE, "get io buf fail 0x%x",
 				cdm_cmd->cmd[i].bl_addr.mem_handle);
@@ -733,7 +734,7 @@ static bool cam_ope_check_req_delay(struct cam_ope_ctx *ctx_data,
 
 	if (ts_ns - req_time <
 		((ctx_data->req_timer_timeout -
-			ctx_data->req_timer_timeout / 10) * 1000000)) {
+			div_u64(ctx_data->req_timer_timeout, 10)) * 1000000)) {
 		CAM_INFO(CAM_OPE, "ctx: %d, ts_ns : %llu",
 		ctx_data->ctx_id, ts_ns);
 		cam_ope_req_timer_reset(ctx_data);
@@ -860,8 +861,8 @@ static int32_t cam_ope_process_request_timer(void *priv, void *data)
 			.path_data_type -
 			CAM_AXI_PATH_DATA_OPE_START_OFFSET;
 
-		if (path_index < 0 || path_index >= CAM_OPE_MAX_PER_PATH_VOTES) {
-			CAM_WARN(CAM_OPE,
+		if ((path_index < 0) || (path_index >= CAM_OPE_MAX_PER_PATH_VOTES)) {
+			CAM_WARN_RATE_LIMIT(CAM_OPE,
 				"Invalid path %d, start offset=%d, max=%d",
 				ctx_data->clk_info.axi_path[i]
 				.path_data_type,
@@ -884,7 +885,7 @@ static int32_t cam_ope_process_request_timer(void *priv, void *data)
 
 	memset(&ctx_data->clk_info.axi_path[0], 0,
 		CAM_OPE_MAX_PER_PATH_VOTES *
-		sizeof(struct cam_cpas_axi_per_path_bw_vote));
+		sizeof(struct cam_axi_per_path_bw_vote));
 	ctx_data->clk_info.curr_fc = 0;
 	ctx_data->clk_info.base_clk = 0;
 
@@ -892,7 +893,7 @@ static int32_t cam_ope_process_request_timer(void *priv, void *data)
 	memcpy(&clk_update.axi_vote.axi_path[0],
 		&clk_info->axi_path[0],
 		clk_update.axi_vote.num_paths *
-		sizeof(struct cam_cpas_axi_per_path_bw_vote));
+		sizeof(struct cam_axi_per_path_bw_vote));
 
 	if (device_share_ratio > 1) {
 		for (i = 0; i < clk_update.axi_vote.num_paths; i++) {
@@ -1543,8 +1544,8 @@ static bool cam_ope_update_bw_v2(struct cam_ope_hw_mgr *hw_mgr,
 		ctx_data->clk_info.axi_path[i].path_data_type -
 		CAM_AXI_PATH_DATA_OPE_START_OFFSET;
 
-		if (path_index < 0 || path_index >= CAM_OPE_MAX_PER_PATH_VOTES) {
-			CAM_WARN(CAM_OPE,
+		if ((path_index < 0) || (path_index >= CAM_OPE_MAX_PER_PATH_VOTES)) {
+			CAM_WARN_RATE_LIMIT(CAM_OPE,
 				"Invalid path %d, start offset=%d, max=%d",
 				ctx_data->clk_info.axi_path[i].path_data_type,
 				CAM_AXI_PATH_DATA_OPE_START_OFFSET,
@@ -1569,7 +1570,7 @@ static bool cam_ope_update_bw_v2(struct cam_ope_hw_mgr *hw_mgr,
 
 	memcpy(&ctx_data->clk_info.axi_path[0],
 		&clk_info->axi_path[0],
-		clk_info->num_paths * sizeof(struct cam_cpas_axi_per_path_bw_vote));
+		clk_info->num_paths * sizeof(struct cam_axi_per_path_bw_vote));
 
 	/*
 	 * Add new vote of this context in hw mgr.
@@ -1580,15 +1581,14 @@ static bool cam_ope_update_bw_v2(struct cam_ope_hw_mgr *hw_mgr,
 		ctx_data->clk_info.axi_path[i].path_data_type -
 			CAM_AXI_PATH_DATA_OPE_START_OFFSET;
 
-		if (path_index < 0 || path_index >= CAM_OPE_MAX_PER_PATH_VOTES) {
-			CAM_WARN(CAM_OPE,
+		if ((path_index < 0) || (path_index >= CAM_OPE_MAX_PER_PATH_VOTES)) {
+			CAM_WARN_RATE_LIMIT(CAM_OPE,
 				"Invalid path %d, start offset=%d, max=%d",
 				ctx_data->clk_info.axi_path[i].path_data_type,
 				CAM_AXI_PATH_DATA_OPE_START_OFFSET,
 				CAM_OPE_MAX_PER_PATH_VOTES);
 			continue;
 		}
-
 		hw_mgr_clk_info->axi_path[path_index].path_data_type =
 			ctx_data->clk_info.axi_path[i].path_data_type;
 		hw_mgr_clk_info->axi_path[path_index].transac_type =
@@ -1674,7 +1674,7 @@ static int cam_ope_update_cpas_vote(struct cam_ope_hw_mgr *hw_mgr,
 	memcpy(&bw_update.axi_vote.axi_path[0],
 		&clk_info->axi_path[0],
 		bw_update.axi_vote.num_paths *
-		sizeof(struct cam_cpas_axi_per_path_bw_vote));
+		sizeof(struct cam_axi_per_path_bw_vote));
 
 	bw_update.axi_vote_valid = true;
 	for (i = 0; i < ope_hw_mgr->num_ope; i++) {
@@ -1702,7 +1702,7 @@ static int cam_ope_mgr_ope_clk_update(struct cam_ope_hw_mgr *hw_mgr,
 }
 
 static void cam_ope_ctx_cdm_callback(uint32_t handle, void *userdata,
-	enum cam_cdm_cb_status status, void *cookie)
+	enum cam_cdm_cb_status status, uint64_t cookie)
 {
 	int rc = 0;
 	struct cam_ope_ctx *ctx;
@@ -1710,7 +1710,6 @@ static void cam_ope_ctx_cdm_callback(uint32_t handle, void *userdata,
 	struct cam_hw_done_event_data buf_data;
 	struct timespec64 ts;
 	uint32_t evt_id = CAM_CTX_EVT_ID_SUCCESS;
-	uint64_t req_id = 0;
 	bool dump_flag = true;
 	int i;
 
@@ -1719,32 +1718,29 @@ static void cam_ope_ctx_cdm_callback(uint32_t handle, void *userdata,
 		return;
 	}
 
-	if (status != CAM_CDM_CB_STATUS_PAGEFAULT)
-		req_id = *(uint64_t *)cookie;
-
-	if (req_id >= CAM_CTX_REQ_MAX) {
-		CAM_ERR(CAM_OPE, "Invalid reqIdx = %u", req_id);
+	if (cookie >= CAM_CTX_REQ_MAX) {
+		CAM_ERR(CAM_OPE, "Invalid reqIdx = %llu", cookie);
 		return;
 	}
 
 	ctx = userdata;
 	mutex_lock(&ctx->ctx_mutex);
 
-	if (!test_bit(req_id, ctx->bitmap)) {
-		CAM_ERR(CAM_OPE, "Req not present reqIdx = %u for ctx_id = %d",
-			req_id, ctx->ctx_id);
+	if (!test_bit(cookie, ctx->bitmap)) {
+		CAM_ERR(CAM_OPE, "Req not present reqIdx = %d for ctx_id = %d",
+			cookie, ctx->ctx_id);
 		goto end;
 	}
 
-	ope_req = ctx->req_list[req_id];
+	ope_req = ctx->req_list[cookie];
 
 	ktime_get_boottime_ts64(&ts);
 	ope_hw_mgr->last_callback_time = (uint64_t)((ts.tv_sec * 1000000000) +
 		ts.tv_nsec);
 
 	CAM_DBG(CAM_REQ,
-		"hdl=%x, udata=%pK, status=%d, cookie=%u",
-		handle, userdata, status, req_id);
+		"hdl=%x, udata=%pK, status=%d, cookie=%d",
+		handle, userdata, status, cookie);
 	CAM_DBG(CAM_REQ, "req_id= %llu ctx_id= %d lcb=%llu",
 		ope_req->request_id, ctx->ctx_id,
 		ope_hw_mgr->last_callback_time);
@@ -1759,8 +1755,8 @@ static void cam_ope_ctx_cdm_callback(uint32_t handle, void *userdata,
 
 	if (status == CAM_CDM_CB_STATUS_BL_SUCCESS) {
 		CAM_DBG(CAM_OPE,
-			"hdl=%x, udata=%pK, status=%d, cookie=%u  req_id=%llu ctx_id=%d",
-			handle, userdata, status, req_id,
+			"hdl=%x, udata=%pK, status=%d, cookie=%d  req_id=%llu ctx_id=%d",
+			handle, userdata, status, cookie,
 			ope_req->request_id, ctx->ctx_id);
 		cam_ope_req_timer_reset(ctx);
 		cam_ope_device_timer_reset(ope_hw_mgr);
@@ -1773,8 +1769,8 @@ static void cam_ope_ctx_cdm_callback(uint32_t handle, void *userdata,
 			goto end;
 	} else {
 		CAM_INFO(CAM_OPE,
-			"CDM hdl=%x, udata=%pK, status=%d, cookie=%u req_id = %llu ctx_id=%d",
-			 handle, userdata, status, req_id,
+			"CDM hdl=%x, udata=%pK, status=%d, cookie=%d req_id = %llu ctx_id=%d",
+			 handle, userdata, status, cookie,
 			 ope_req->request_id, ctx->ctx_id);
 		CAM_INFO(CAM_OPE, "Rst of CDM and OPE for error reqid = %lld",
 			ope_req->request_id);
@@ -1783,10 +1779,10 @@ static void cam_ope_ctx_cdm_callback(uint32_t handle, void *userdata,
 			cam_ope_dump_req_data(ope_req);
 			dump_flag = false;
 
-			CAM_INFO(CAM_OPE, "bach_size: %d", ctx->req_list[req_id]->num_batch);
-			for (i = 0; i < ctx->req_list[req_id]->num_batch; i++)
+			CAM_INFO(CAM_OPE, "bach_size: %d", ctx->req_list[cookie]->num_batch);
+			for (i = 0; i < ctx->req_list[cookie]->num_batch; i++)
 				CAM_INFO(CAM_OPE, "i: %d num_stripes: %d",
-					i, ctx->req_list[req_id]->num_stripes[i]);
+					i, ctx->req_list[cookie]->num_stripes[i]);
 		}
 		rc = cam_ope_mgr_reset_hw();
 		evt_id = CAM_CTX_EVT_ID_ERROR;
@@ -1811,12 +1807,16 @@ static void cam_ope_ctx_cdm_callback(uint32_t handle, void *userdata,
 	buf_data.request_id = ope_req->request_id;
 	cam_ope_free_cpu_buf(ope_req);
 	ope_req->request_id = 0;
-	cam_free_clear((void *)ctx->req_list[req_id]->cdm_cmd);
-	ctx->req_list[req_id]->cdm_cmd = NULL;
-	cam_ope_free_io_config(ctx->req_list[req_id]);
-	cam_free_clear((void *)ctx->req_list[req_id]);
-	ctx->req_list[req_id] = NULL;
-	clear_bit(req_id, ctx->bitmap);
+	CAM_MEM_ZFREE((void *)ctx->req_list[cookie]->cdm_cmd,
+		((sizeof(struct cam_cdm_bl_request)) +
+		((OPE_MAX_CDM_BLS - 1) *
+		sizeof(struct cam_cdm_bl_cmd))));
+	ctx->req_list[cookie]->cdm_cmd = NULL;
+	cam_ope_free_io_config(ctx->req_list[cookie]);
+	CAM_MEM_ZFREE((void *)ctx->req_list[cookie],
+		sizeof(struct cam_ope_request));
+	ctx->req_list[cookie] = NULL;
+	clear_bit(cookie, ctx->bitmap);
 	ctx->ctxt_event_cb(ctx->context_priv, evt_id, &buf_data);
 
 end:
@@ -1859,9 +1859,8 @@ int32_t cam_ope_hw_mgr_cb(uint32_t irq_status, void *data)
 static int cam_ope_mgr_create_kmd_buf(struct cam_ope_hw_mgr *hw_mgr,
 	struct cam_packet *packet,
 	struct cam_hw_prepare_update_args *prepare_args,
-	struct cam_ope_ctx *ctx_data,
-	struct cam_ope_request *ope_req,
-	uint32_t   *ope_cmd_buf_addr)
+	struct cam_ope_ctx *ctx_data, uint32_t req_idx,
+	uintptr_t   ope_cmd_buf_addr)
 {
 	int i, rc = 0;
 	struct cam_ope_dev_prepare_req prepare_req;
@@ -1870,7 +1869,7 @@ static int cam_ope_mgr_create_kmd_buf(struct cam_ope_hw_mgr *hw_mgr,
 	prepare_req.hw_mgr = hw_mgr;
 	prepare_req.packet = packet;
 	prepare_req.prepare_args = prepare_args;
-	prepare_req.req_idx = ope_req->req_idx;
+	prepare_req.req_idx = req_idx;
 	prepare_req.kmd_buf_offset = 0;
 	prepare_req.frame_process =
 		(struct ope_frame_process *)ope_cmd_buf_addr;
@@ -1884,19 +1883,6 @@ static int cam_ope_mgr_create_kmd_buf(struct cam_ope_hw_mgr *hw_mgr,
 			goto end;
 		}
 	}
-
-	ope_req->genirq_buff_info.handle         = ope_req->ope_kmd_buf.mem_handle;
-	ope_req->genirq_buff_info.cpu_addr       = (uint32_t *)ope_req->ope_kmd_buf.cpu_addr;
-	ope_req->genirq_buff_info.offset         = prepare_req.kmd_buf_offset;
-	ope_req->genirq_buff_info.used_bytes     = 0;
-	ope_req->genirq_buff_info.size           = ope_req->ope_kmd_buf.size -
-		ope_req->ope_kmd_buf.len - prepare_req.kmd_buf_offset;
-
-	if (!ope_req->genirq_buff_info.size) {
-		CAM_ERR(CAM_OPE, "Not enough memory available for CDM GenIRQ Command");
-		return -ENOMEM;
-	}
-
 end:
 	return rc;
 }
@@ -2026,8 +2012,7 @@ static void cam_ope_mgr_print_stripe_info(uint32_t batch,
 
 static int cam_ope_mgr_process_cmd_io_buf_req(struct cam_ope_hw_mgr *hw_mgr,
 	struct cam_packet *packet, struct cam_ope_ctx *ctx_data,
-	uint32_t *frame_process_addr, size_t length, struct cam_ope_request *ope_request,
-	struct list_head *buf_tracker)
+	uintptr_t frame_process_addr, size_t length, uint32_t req_idx)
 {
 	int rc = 0;
 	int i, j, k, l;
@@ -2037,6 +2022,7 @@ static int cam_ope_mgr_process_cmd_io_buf_req(struct cam_ope_hw_mgr *hw_mgr,
 	struct ope_frame_set *in_frame_set;
 	struct ope_io_buf_info *in_io_buf;
 	struct ope_stripe_info *in_stripe_info;
+	struct cam_ope_request *ope_request;
 	struct ope_io_buf *io_buf;
 	struct ope_stripe_io *stripe_info;
 	uint32_t alignment;
@@ -2049,6 +2035,7 @@ static int cam_ope_mgr_process_cmd_io_buf_req(struct cam_ope_hw_mgr *hw_mgr,
 
 	in_frame_process = (struct ope_frame_process *)frame_process_addr;
 
+	ope_request = ctx_data->req_list[req_idx];
 	ope_request->num_batch = in_frame_process->batch_size;
 
 	for (i = 0; i < in_frame_process->batch_size; i++) {
@@ -2095,7 +2082,7 @@ static int cam_ope_mgr_process_cmd_io_buf_req(struct cam_ope_hw_mgr *hw_mgr,
 		for (j = 0; j < in_frame_set->num_io_bufs; j++) {
 			in_io_buf = &in_frame_set->io_buf[j];
 			ope_request->io_buf[i][j] =
-				kzalloc(sizeof(struct ope_io_buf), GFP_KERNEL);
+				CAM_MEM_ZALLOC(sizeof(struct ope_io_buf), GFP_KERNEL);
 			if (!ope_request->io_buf[i][j]) {
 				CAM_ERR(CAM_OPE,
 					"IO config allocation failure");
@@ -2157,12 +2144,12 @@ static int cam_ope_mgr_process_cmd_io_buf_req(struct cam_ope_hw_mgr *hw_mgr,
 					rc = cam_mem_get_io_buf(
 						in_io_buf->mem_handle[k],
 						hw_mgr->iommu_sec_hdl,
-						&iova_addr, &len, NULL, buf_tracker);
+						&iova_addr, &len);
 				else
 					rc = cam_mem_get_io_buf(
 						in_io_buf->mem_handle[k],
 						hw_mgr->iommu_hdl,
-						&iova_addr, &len, NULL, buf_tracker);
+						&iova_addr, &len);
 
 				if (rc) {
 					CAM_ERR(CAM_OPE, "get buf failed: %d",
@@ -2173,7 +2160,6 @@ static int cam_ope_mgr_process_cmd_io_buf_req(struct cam_ope_hw_mgr *hw_mgr,
 					CAM_ERR(CAM_OPE, "Invalid length");
 					return -EINVAL;
 				}
-
 				iova_addr += in_io_buf->plane_offset[k];
 				CAM_DBG(CAM_OPE,
 					"E rsc %d stripes %d dir %d plane %d",
@@ -2224,8 +2210,7 @@ static int cam_ope_mgr_process_cmd_io_buf_req(struct cam_ope_hw_mgr *hw_mgr,
 
 static int cam_ope_mgr_process_cmd_buf_req(struct cam_ope_hw_mgr *hw_mgr,
 	struct cam_packet *packet, struct cam_ope_ctx *ctx_data,
-	uint32_t *frame_process_addr, size_t length, struct cam_ope_request *ope_request,
-	struct list_head *buf_tracker)
+	uintptr_t frame_process_addr, size_t length, uint32_t req_idx)
 {
 	int rc = 0;
 	int i, j;
@@ -2235,6 +2220,7 @@ static int cam_ope_mgr_process_cmd_buf_req(struct cam_ope_hw_mgr *hw_mgr,
 	size_t len;
 	struct ope_frame_process *frame_process;
 	struct ope_cmd_buf_info *cmd_buf;
+	struct cam_ope_request *ope_request;
 	bool is_kmd_buf_valid = false;
 
 	frame_process = (struct ope_frame_process *)frame_process_addr;
@@ -2262,6 +2248,7 @@ static int cam_ope_mgr_process_cmd_buf_req(struct cam_ope_hw_mgr *hw_mgr,
 		}
 	}
 
+	ope_request = ctx_data->req_list[req_idx];
 	ope_request->num_batch = frame_process->batch_size;
 
 	for (i = 0; i < frame_process->batch_size; i++) {
@@ -2271,25 +2258,22 @@ static int cam_ope_mgr_process_cmd_buf_req(struct cam_ope_hw_mgr *hw_mgr,
 			switch (cmd_buf->cmd_buf_scope) {
 			case OPE_CMD_BUF_SCOPE_FRAME: {
 				rc = cam_mem_get_io_buf(cmd_buf->mem_handle,
-					hw_mgr->iommu_hdl, &iova_addr, &len, NULL,
-						buf_tracker);
+					hw_mgr->iommu_hdl, &iova_addr, &len);
 				if (rc) {
 					CAM_ERR(CAM_OPE, "get cmd buffailed %x",
 						hw_mgr->iommu_hdl);
 					goto end;
 				}
-
 				iova_addr = iova_addr + cmd_buf->offset;
 
 				rc = cam_mem_get_io_buf(cmd_buf->mem_handle,
-					hw_mgr->iommu_cdm_hdl, &iova_cdm_addr, &len, NULL,
-					buf_tracker);
+					hw_mgr->iommu_cdm_hdl,
+					&iova_cdm_addr, &len);
 				if (rc) {
 					CAM_ERR(CAM_OPE, "get cmd buffailed %x",
 						hw_mgr->iommu_hdl);
 					goto end;
 				}
-
 				iova_cdm_addr = iova_cdm_addr + cmd_buf->offset;
 
 				rc = cam_mem_get_cpu_buf(cmd_buf->mem_handle,
@@ -2399,8 +2383,7 @@ end:
 
 static int cam_ope_mgr_process_cmd_desc(struct cam_ope_hw_mgr *hw_mgr,
 	struct cam_packet *packet, struct cam_ope_ctx *ctx_data,
-	uint32_t **ope_cmd_buf_addr, struct cam_ope_request *ope_request,
-	struct list_head *buf_tracker)
+	uintptr_t *ope_cmd_buf_addr, uint32_t req_idx)
 {
 	int rc = 0;
 	int i;
@@ -2408,7 +2391,7 @@ static int cam_ope_mgr_process_cmd_desc(struct cam_ope_hw_mgr *hw_mgr,
 	size_t len;
 	struct cam_cmd_buf_desc *cmd_desc = NULL;
 	uintptr_t cpu_addr = 0;
-	uint32_t *cpu_addr_local = NULL, *cpu_addr_u = NULL;
+	struct cam_ope_request *ope_request;
 	int generic_cmd_buf_count = 0;
 
 	cmd_desc = (struct cam_cmd_buf_desc *)
@@ -2423,10 +2406,11 @@ static int cam_ope_mgr_process_cmd_desc(struct cam_ope_hw_mgr *hw_mgr,
 		if (cmd_desc[i].type != CAM_CMD_BUF_GENERIC ||
 			cmd_desc[i].meta_data == OPE_CMD_META_GENERIC_BLOB)
 			continue;
+
 		if (generic_cmd_buf_count > 0) {
 			CAM_ERR(CAM_OPE, "Multiple generic command buffers not supported");
 			rc = -EINVAL;
-			goto free_buf;
+			goto end;
 		}
 
 		generic_cmd_buf_count++;
@@ -2442,42 +2426,40 @@ static int cam_ope_mgr_process_cmd_desc(struct cam_ope_hw_mgr *hw_mgr,
 			((len - cmd_desc[i].offset) <
 			cmd_desc[i].length)) {
 			CAM_ERR(CAM_OPE, "Invalid offset or length");
+			cam_mem_put_cpu_buf(cmd_desc[i].mem_handle);
 			goto end;
 		}
-
-		cpu_addr_u = (uint32_t *)(((uint8_t *)cpu_addr) + cmd_desc[i].offset);
-		cam_common_mem_kdup((void **)&cpu_addr_local, cpu_addr_u, cmd_desc[i].size);
-		*ope_cmd_buf_addr = cpu_addr_local;
+		cpu_addr = cpu_addr + cmd_desc[i].offset;
+		*ope_cmd_buf_addr = cpu_addr;
 	}
 
-	if (!cpu_addr_u) {
+	if (!cpu_addr) {
 		CAM_ERR(CAM_OPE, "invalid number of cmd buf");
 		*ope_cmd_buf_addr = 0;
 		return -EINVAL;
 	}
 
+	ope_request = ctx_data->req_list[req_idx];
 	ope_request->request_id = packet->header.request_id;
+	ope_request->req_idx = req_idx;
 
 	rc = cam_ope_mgr_process_cmd_buf_req(hw_mgr, packet, ctx_data,
-		*ope_cmd_buf_addr, len, ope_request, buf_tracker);
+		cpu_addr, len, req_idx);
 	if (rc) {
 		CAM_ERR(CAM_OPE, "Process OPE cmd request is failed: %d", rc);
-		goto free_buf;
+		goto end;
 	}
 
 	rc = cam_ope_mgr_process_cmd_io_buf_req(hw_mgr, packet, ctx_data,
-		*ope_cmd_buf_addr, len, ope_request, buf_tracker);
+		cpu_addr, len, req_idx);
 	if (rc) {
 		CAM_ERR(CAM_OPE, "Process OPE cmd io request is failed: %d",
 			rc);
-		cam_ope_free_cpu_buf(ope_request);
-		goto free_buf;
+		goto end;
 	}
 
 	return rc;
 
-free_buf:
-	cam_common_mem_free(cpu_addr_local);
 end:
 	*ope_cmd_buf_addr = 0;
 	return rc;
@@ -2704,13 +2686,6 @@ static int cam_ope_mgr_get_hw_caps(void *hw_priv, void *hw_caps_args)
 		return -EINVAL;
 	}
 
-	if (sizeof(struct ope_query_cap_cmd) != query_cap->size) {
-		CAM_ERR(CAM_OPE,
-			"Input query cap size:%u does not match expected query cap size: %u",
-			query_cap->size, sizeof(struct ope_query_cap_cmd));
-		return -EFAULT;
-	}
-
 	hw_mgr = hw_priv;
 	mutex_lock(&hw_mgr->hw_mgr_mutex);
 	if (copy_from_user(&hw_mgr->ope_caps,
@@ -2797,7 +2772,7 @@ static int cam_ope_mgr_acquire_hw(void *hw_priv, void *hw_acquire_args)
 		goto end;
 	}
 
-	cdm_acquire = kzalloc(sizeof(struct cam_cdm_acquire_data), GFP_KERNEL);
+	cdm_acquire = CAM_MEM_ZALLOC(sizeof(struct cam_cdm_acquire_data), GFP_KERNEL);
 	if (!cdm_acquire) {
 		CAM_ERR(CAM_ISP, "Out of memory");
 		goto end;
@@ -2913,7 +2888,7 @@ static int cam_ope_mgr_acquire_hw(void *hw_priv, void *hw_acquire_args)
 		}
 	}
 
-	bw_update = kzalloc(sizeof(struct cam_ope_dev_bw_update), GFP_KERNEL);
+	bw_update = CAM_MEM_ZALLOC(sizeof(struct cam_ope_dev_bw_update), GFP_KERNEL);
 	if (!bw_update) {
 		CAM_ERR(CAM_OPE, "Out of memory");
 		goto ope_clk_update_failed;
@@ -2948,11 +2923,10 @@ static int cam_ope_mgr_acquire_hw(void *hw_priv, void *hw_acquire_args)
 	ctx->ctxt_event_cb = args->event_cb;
 	cam_ope_ctx_clk_info_init(ctx);
 	ctx->ctx_state = OPE_CTX_STATE_ACQUIRED;
-	kfree(cdm_acquire);
+	CAM_MEM_FREE(cdm_acquire);
 	cdm_acquire = NULL;
-	kfree(bw_update);
+	CAM_MEM_FREE(bw_update);
 	bw_update = NULL;
-
 	mutex_unlock(&ctx->ctx_mutex);
 	mutex_unlock(&hw_mgr->hw_mgr_mutex);
 
@@ -2960,7 +2934,7 @@ static int cam_ope_mgr_acquire_hw(void *hw_priv, void *hw_acquire_args)
 	return rc;
 
 free_bw_update:
-	cam_free_clear((void *)bw_update);
+	CAM_MEM_ZFREE((void *)bw_update, sizeof(struct cam_ope_dev_bw_update));
 	bw_update = NULL;
 ope_clk_update_failed:
 	ope_dev_release.ctx_id = ctx_id;
@@ -3004,7 +2978,7 @@ cdm_stream_on_failure:
 
 cdm_acquire_failed:
 free_cdm_acquire:
-	cam_free_clear((void *)cdm_acquire);
+	CAM_MEM_ZFREE((void *)cdm_acquire, sizeof(struct cam_cdm_acquire_data));
 	cdm_acquire = NULL;
 end:
 	args->ctxt_to_hw_map = NULL;
@@ -3028,8 +3002,8 @@ static int cam_ope_mgr_remove_bw(struct cam_ope_hw_mgr *hw_mgr, int ctx_id)
 		ctx_data->clk_info.axi_path[i].path_data_type -
 		CAM_AXI_PATH_DATA_OPE_START_OFFSET;
 
-		if (path_index < 0 || path_index >= CAM_OPE_MAX_PER_PATH_VOTES) {
-			CAM_WARN(CAM_OPE,
+		if ((path_index < 0) || (path_index >= CAM_OPE_MAX_PER_PATH_VOTES)) {
+			CAM_WARN_RATE_LIMIT(CAM_OPE,
 				"Invalid path %d, start offset=%d, max=%d",
 				ctx_data->clk_info.axi_path[i].path_data_type,
 				CAM_AXI_PATH_DATA_OPE_START_OFFSET,
@@ -3076,6 +3050,7 @@ static int cam_ope_mgr_release_ctx(struct cam_ope_hw_mgr *hw_mgr, int ctx_id)
 {
 	int i = 0, rc = 0;
 	struct cam_ope_dev_release ope_dev_release;
+	struct cam_ope_request *ope_req;
 
 	if (ctx_id >= OPE_CTX_MAX) {
 		CAM_ERR(CAM_OPE, "ctx_id is wrong: %d", ctx_id);
@@ -3115,12 +3090,18 @@ static int cam_ope_mgr_release_ctx(struct cam_ope_hw_mgr *hw_mgr, int ctx_id)
 		if (!hw_mgr->ctx[ctx_id].req_list[i])
 			continue;
 
+		ope_req = hw_mgr->ctx[ctx_id].req_list[i];
+		cam_ope_free_cpu_buf(ope_req);
 		if (hw_mgr->ctx[ctx_id].req_list[i]->cdm_cmd) {
-			cam_free_clear((void *)hw_mgr->ctx[ctx_id].req_list[i]->cdm_cmd);
+			CAM_MEM_ZFREE((void *)hw_mgr->ctx[ctx_id].req_list[i]->cdm_cmd,
+					((sizeof(struct cam_cdm_bl_request)) +
+					((OPE_MAX_CDM_BLS - 1) *
+					sizeof(struct cam_cdm_bl_cmd))));
 			hw_mgr->ctx[ctx_id].req_list[i]->cdm_cmd = NULL;
 		}
 		cam_ope_free_io_config(hw_mgr->ctx[ctx_id].req_list[i]);
-		cam_free_clear((void *)hw_mgr->ctx[ctx_id].req_list[i]);
+		CAM_MEM_ZFREE((void *)hw_mgr->ctx[ctx_id].req_list[i],
+				sizeof(struct cam_ope_request));
 		hw_mgr->ctx[ctx_id].req_list[i] = NULL;
 		clear_bit(i, hw_mgr->ctx[ctx_id].bitmap);
 	}
@@ -3235,7 +3216,7 @@ static int cam_ope_packet_generic_blob_handler(void *user_data,
 	struct cam_ope_ctx *ctx_data;
 	uint32_t index;
 	size_t clk_update_size;
-	int rc = 0, i;
+	int rc = 0;
 
 	if (!blob_data || (blob_size == 0)) {
 		CAM_ERR(CAM_OPE, "Invalid blob info %pK %d", blob_data,
@@ -3289,22 +3270,8 @@ static int cam_ope_packet_generic_blob_handler(void *user_data,
 
 		clk_info = &ctx_data->req_list[index]->clk_info;
 		clk_info_v2 = &ctx_data->req_list[index]->clk_info_v2;
-		clk_info_v2->budget_ns = soc_req_v2->budget_ns;
-		clk_info_v2->frame_cycles = soc_req_v2->frame_cycles;
-		clk_info_v2->rt_flag = soc_req_v2->rt_flag;
-		clk_info_v2->num_paths = soc_req_v2->num_paths;
 
-		for (i = 0; i < soc_req_v2->num_paths; i++) {
-			clk_info_v2->axi_path[i].usage_data = soc_req_v2->axi_path[i].usage_data;
-			clk_info_v2->axi_path[i].transac_type =
-				soc_req_v2->axi_path[i].transac_type;
-			clk_info_v2->axi_path[i].path_data_type =
-				soc_req_v2->axi_path[i].path_data_type;
-			clk_info_v2->axi_path[i].vote_level = 0;
-			clk_info_v2->axi_path[i].camnoc_bw = soc_req_v2->axi_path[i].camnoc_bw;
-			clk_info_v2->axi_path[i].mnoc_ab_bw = soc_req_v2->axi_path[i].mnoc_ab_bw;
-			clk_info_v2->axi_path[i].mnoc_ib_bw = soc_req_v2->axi_path[i].mnoc_ib_bw;
-		}
+		memcpy(clk_info_v2, soc_req_v2, clk_update_size);
 
 		/* Use v1 structure for clk fields */
 		clk_info->budget_ns = clk_info_v2->budget_ns;
@@ -3369,7 +3336,7 @@ static int cam_ope_mgr_prepare_hw_update(void *hw_priv,
 	struct cam_hw_prepare_update_args *prepare_args =
 		hw_prepare_update_args;
 	struct cam_ope_ctx *ctx_data = NULL;
-	uint32_t   *ope_cmd_buf_addr;
+	uintptr_t   ope_cmd_buf_addr;
 	uint32_t request_idx = 0;
 	struct cam_ope_request *ope_req;
 	struct timespec64 ts;
@@ -3413,8 +3380,8 @@ static int cam_ope_mgr_prepare_hw_update(void *hw_priv,
 		return -EINVAL;
 	}
 
-	rc = cam_packet_util_process_patches(packet, prepare_args->buf_tracker,
-		hw_mgr->iommu_cdm_hdl, hw_mgr->iommu_sec_cdm_hdl, false);
+	rc = cam_packet_util_process_patches(packet, hw_mgr->iommu_cdm_hdl,
+		hw_mgr->iommu_sec_cdm_hdl);
 	if (rc) {
 		mutex_unlock(&ctx_data->ctx_mutex);
 		CAM_ERR(CAM_OPE, "Patching failed: %d req_id: %d ctx: %d",
@@ -3430,7 +3397,7 @@ static int cam_ope_mgr_prepare_hw_update(void *hw_priv,
 	}
 
 	ctx_data->req_list[request_idx] =
-		kzalloc(sizeof(struct cam_ope_request), GFP_KERNEL);
+		CAM_MEM_ZALLOC(sizeof(struct cam_ope_request), GFP_KERNEL);
 	if (!ctx_data->req_list[request_idx]) {
 		CAM_ERR(CAM_OPE, "mem allocation failed ctx:%d req_idx:%d",
 			ctx_data->ctx_id, request_idx);
@@ -3439,9 +3406,8 @@ static int cam_ope_mgr_prepare_hw_update(void *hw_priv,
 	}
 
 	ope_req = ctx_data->req_list[request_idx];
-	ope_req->req_idx = request_idx;
 	ope_req->cdm_cmd =
-		kzalloc(((sizeof(struct cam_cdm_bl_request)) +
+		CAM_MEM_ZALLOC(((sizeof(struct cam_cdm_bl_request)) +
 			((OPE_MAX_CDM_BLS - 1) *
 			sizeof(struct cam_cdm_bl_cmd))),
 			GFP_KERNEL);
@@ -3453,7 +3419,7 @@ static int cam_ope_mgr_prepare_hw_update(void *hw_priv,
 	}
 
 	rc = cam_ope_mgr_process_cmd_desc(hw_mgr, packet,
-		ctx_data, &ope_cmd_buf_addr, ope_req, prepare_args->buf_tracker);
+		ctx_data, &ope_cmd_buf_addr, request_idx);
 	if (rc) {
 		CAM_ERR(CAM_OPE,
 			"cmd desc processing failed :%d ctx: %d req_id:%d",
@@ -3467,57 +3433,59 @@ static int cam_ope_mgr_prepare_hw_update(void *hw_priv,
 		CAM_ERR(CAM_OPE,
 			"IO cfg processing failed: %d ctx: %d req_id:%d",
 			rc, ctx_data->ctx_id, packet->header.request_id);
-		goto free_buf;
+		goto end;
 	}
 
 	rc = cam_ope_mgr_create_kmd_buf(hw_mgr, packet, prepare_args,
-		ctx_data, ope_req, ope_cmd_buf_addr);
+		ctx_data, request_idx, ope_cmd_buf_addr);
 	if (rc) {
 		CAM_ERR(CAM_OPE,
 			"create kmd buf failed: %d ctx: %d request_id:%d",
 			rc, ctx_data->ctx_id, packet->header.request_id);
-		goto free_buf;
+		goto end;
 	}
+
 	rc = cam_ope_process_generic_cmd_buffer(packet, ctx_data,
 		request_idx, NULL);
 	if (rc) {
 		CAM_ERR(CAM_OPE, "Failed: %d ctx: %d req_id: %d req_idx: %d",
 			rc, ctx_data->ctx_id, packet->header.request_id,
 			request_idx);
-		goto free_buf;
+		goto end;
 	}
-
-	ope_req->cdm_cmd->genirq_buff             = &ope_req->genirq_buff_info;
-	ope_req->hang_data.packet                 = packet;
-	prepare_args->num_hw_update_entries       = 1;
-	prepare_args->hw_update_entries[0].addr   = (uintptr_t)ope_req->cdm_cmd;
-	prepare_args->priv                        = ope_req;
-
-	CAM_INFO(CAM_REQ, "OPE req %x num_batch %d", ope_req, ope_req->num_batch);
-
+	prepare_args->num_hw_update_entries = 1;
+	prepare_args->hw_update_entries[0].addr =
+		(uintptr_t)ctx_data->req_list[request_idx]->cdm_cmd;
+	prepare_args->priv = ctx_data->req_list[request_idx];
+	prepare_args->pf_data->packet = packet;
+	prepare_args->pf_data->req    = ope_req;
+	CAM_DBG(CAM_REQ, "OPE req %x num_batch %d", ope_req, ope_req->num_batch);
+	ope_req->hang_data.packet = packet;
 	ktime_get_boottime_ts64(&ts);
-	ctx_data->last_req_time = (uint64_t)((ts.tv_sec * 1000000000) + ts.tv_nsec);
+	ctx_data->last_req_time = (uint64_t)((ts.tv_sec * 1000000000) +
+		ts.tv_nsec);
 	CAM_DBG(CAM_REQ, "req_id= %llu ctx_id= %d lrt=%llu",
 		packet->header.request_id, ctx_data->ctx_id,
 		ctx_data->last_req_time);
 	cam_ope_req_timer_modify(ctx_data, ctx_data->req_timer_timeout);
 	set_bit(request_idx, ctx_data->bitmap);
-	cam_common_mem_free(ope_cmd_buf_addr);
 	cam_ope_mgr_put_cmd_buf(packet);
 	mutex_unlock(&ctx_data->ctx_mutex);
 	CAM_DBG(CAM_REQ, "Prepare Hw update Successful request_id: %d  ctx: %d",
 		packet->header.request_id, ctx_data->ctx_id);
 	return rc;
 
-free_buf:
-	cam_ope_free_cpu_buf(ope_req);
-	cam_common_mem_free(ope_cmd_buf_addr);
 end:
+	cam_ope_free_cpu_buf(ope_req);
 	cam_ope_mgr_put_cmd_buf(packet);
-	cam_free_clear((void *)ctx_data->req_list[request_idx]->cdm_cmd);
+	CAM_MEM_ZFREE((void *)ctx_data->req_list[request_idx]->cdm_cmd,
+				((sizeof(struct cam_cdm_bl_request)) +
+				((OPE_MAX_CDM_BLS - 1) *
+				sizeof(struct cam_cdm_bl_cmd))));
 	ctx_data->req_list[request_idx]->cdm_cmd = NULL;
 req_cdm_mem_alloc_failed:
-	cam_free_clear((void *)ctx_data->req_list[request_idx]);
+	CAM_MEM_ZFREE((void *)ctx_data->req_list[request_idx],
+				sizeof(struct cam_ope_request));
 	ctx_data->req_list[request_idx] = NULL;
 req_mem_alloc_failed:
 	clear_bit(request_idx, ctx_data->bitmap);
@@ -3543,10 +3511,14 @@ static int cam_ope_mgr_handle_config_err(
 	cam_ope_free_cpu_buf(ope_req);
 	req_idx = ope_req->req_idx;
 	ope_req->request_id = 0;
-	cam_free_clear((void *)ctx_data->req_list[req_idx]->cdm_cmd);
+	CAM_MEM_ZFREE((void *)ctx_data->req_list[req_idx]->cdm_cmd,
+			((sizeof(struct cam_cdm_bl_request)) +
+			((OPE_MAX_CDM_BLS - 1) *
+			sizeof(struct cam_cdm_bl_cmd))));
 	ctx_data->req_list[req_idx]->cdm_cmd = NULL;
 	cam_ope_free_io_config(ctx_data->req_list[req_idx]);
-	cam_free_clear((void *)ctx_data->req_list[req_idx]);
+	CAM_MEM_ZFREE((void *)ctx_data->req_list[req_idx],
+			sizeof(struct cam_ope_request));
 	ctx_data->req_list[req_idx] = NULL;
 	clear_bit(req_idx, ctx_data->bitmap);
 
@@ -3620,7 +3592,8 @@ static int cam_ope_mgr_config_hw(void *hw_priv, void *hw_config_args)
 	}
 
 	ope_req = config_args->priv;
-	cdm_cmd = (struct cam_cdm_bl_request *) config_args->hw_update_entries->addr;
+	cdm_cmd = (struct cam_cdm_bl_request *)
+		config_args->hw_update_entries->addr;
 	cdm_cmd->cookie = ope_req->req_idx;
 
 	cam_ope_mgr_ope_clk_update(hw_mgr, ctx_data, ope_req->req_idx);
@@ -3694,7 +3667,7 @@ static int cam_ope_mgr_hw_open_u(void *hw_priv, void *fw_download_args)
 	return rc;
 }
 
-static cam_ope_mgr_hw_close_u(void *hw_priv, void *hw_close_args)
+static int cam_ope_mgr_hw_close_u(void *hw_priv, void *hw_close_args)
 {
 	struct cam_ope_hw_mgr *hw_mgr;
 	int rc = 0;
@@ -3732,10 +3705,14 @@ static int cam_ope_mgr_flush_req(struct cam_ope_ctx *ctx_data,
 		ope_req = ctx_data->req_list[idx];
 		cam_ope_free_cpu_buf(ope_req);
 		ctx_data->req_list[idx]->request_id = 0;
-		cam_free_clear((void *)ctx_data->req_list[idx]->cdm_cmd);
+		CAM_MEM_ZFREE((void *)ctx_data->req_list[idx]->cdm_cmd,
+				((sizeof(struct cam_cdm_bl_request)) +
+				((OPE_MAX_CDM_BLS - 1) *
+				sizeof(struct cam_cdm_bl_cmd))));
 		ctx_data->req_list[idx]->cdm_cmd = NULL;
 		cam_ope_free_io_config(ctx_data->req_list[idx]);
-		cam_free_clear((void *)ctx_data->req_list[idx]);
+		CAM_MEM_ZFREE((void *)ctx_data->req_list[idx],
+				sizeof(struct cam_ope_request));
 		ctx_data->req_list[idx] = NULL;
 		clear_bit(idx, ctx_data->bitmap);
 	}
@@ -3767,10 +3744,14 @@ static int cam_ope_mgr_flush_all(struct cam_ope_ctx *ctx_data,
 		ope_req = ctx_data->req_list[i];
 		cam_ope_free_cpu_buf(ope_req);
 		ctx_data->req_list[i]->request_id = 0;
-		cam_free_clear((void *)ctx_data->req_list[i]->cdm_cmd);
+		CAM_MEM_ZFREE((void *)ctx_data->req_list[i]->cdm_cmd,
+				((sizeof(struct cam_cdm_bl_request)) +
+				((OPE_MAX_CDM_BLS - 1) *
+				sizeof(struct cam_cdm_bl_cmd))));
 		ctx_data->req_list[i]->cdm_cmd = NULL;
 		cam_ope_free_io_config(ctx_data->req_list[i]);
-		cam_free_clear((void *)ctx_data->req_list[i]);
+		CAM_MEM_ZFREE((void *)ctx_data->req_list[i],
+				sizeof(struct cam_ope_request));
 		ctx_data->req_list[i] = NULL;
 		clear_bit(i, ctx_data->bitmap);
 	}
@@ -3830,8 +3811,7 @@ static int cam_ope_mgr_hw_dump(void *hw_priv, void *hw_dump_args)
 	req_ts = ktime_to_timespec64(ctx_data->req_list[idx]->submit_timestamp);
 
 	if (diff < (ctx_data->req_timer_timeout * 1000)) {
-		CAM_INFO(CAM_OPE,
-			"No Error req %llu req timestamp:[%lld.%06lld] curr timestamp:[%lld.%06lld]",
+		CAM_INFO(CAM_OPE, "No Error req %llu %ld:%06ld %ld:%06ld",
 			dump_args->request_id,
 			req_ts.tv_sec,
 			req_ts.tv_nsec/NSEC_PER_USEC,
@@ -3842,7 +3822,7 @@ static int cam_ope_mgr_hw_dump(void *hw_priv, void *hw_dump_args)
 		return 0;
 	}
 
-	CAM_ERR(CAM_OPE, "Error req %llu req timestamp:[%lld.%06lld] curr timestamp:[%lld.%06lld]",
+	CAM_ERR(CAM_OPE, "Error req %llu %ld:%06ld %ld:%06ld",
 		dump_args->request_id,
 		req_ts.tv_sec,
 		req_ts.tv_nsec/NSEC_PER_USEC,
@@ -3921,7 +3901,7 @@ static int cam_ope_mgr_alloc_devs(struct device_node *of_node)
 		return -EINVAL;
 	}
 
-	ope_hw_mgr->devices[OPE_DEV_OPE] = kzalloc(
+	ope_hw_mgr->devices[OPE_DEV_OPE] = CAM_MEM_ZALLOC(
 		sizeof(struct cam_hw_intf *) * num_dev, GFP_KERNEL);
 	if (!ope_hw_mgr->devices[OPE_DEV_OPE])
 		return -ENOMEM;
@@ -4007,7 +3987,7 @@ static int cam_ope_mgr_init_devs(struct device_node *of_node)
 
 	return 0;
 compat_hw_name_failed:
-	kfree(ope_hw_mgr->devices[OPE_DEV_OPE]);
+	CAM_MEM_FREE(ope_hw_mgr->devices[OPE_DEV_OPE]);
 	ope_hw_mgr->devices[OPE_DEV_OPE] = NULL;
 	return rc;
 }
@@ -4058,7 +4038,7 @@ static int cam_ope_mgr_create_wq(void)
 	}
 
 	ope_hw_mgr->cmd_work_data =
-		kzalloc(sizeof(struct ope_cmd_work_data) * OPE_WORKQ_NUM_TASK,
+		CAM_MEM_ZALLOC(sizeof(struct ope_cmd_work_data) * OPE_WORKQ_NUM_TASK,
 		GFP_KERNEL);
 	if (!ope_hw_mgr->cmd_work_data) {
 		rc = -ENOMEM;
@@ -4066,7 +4046,7 @@ static int cam_ope_mgr_create_wq(void)
 	}
 
 	ope_hw_mgr->msg_work_data =
-		kzalloc(sizeof(struct ope_msg_work_data) * OPE_WORKQ_NUM_TASK,
+		CAM_MEM_ZALLOC(sizeof(struct ope_msg_work_data) * OPE_WORKQ_NUM_TASK,
 		GFP_KERNEL);
 	if (!ope_hw_mgr->msg_work_data) {
 		rc = -ENOMEM;
@@ -4074,7 +4054,7 @@ static int cam_ope_mgr_create_wq(void)
 	}
 
 	ope_hw_mgr->timer_work_data =
-		kzalloc(sizeof(struct ope_clk_work_data) * OPE_WORKQ_NUM_TASK,
+		CAM_MEM_ZALLOC(sizeof(struct ope_clk_work_data) * OPE_WORKQ_NUM_TASK,
 		GFP_KERNEL);
 	if (!ope_hw_mgr->timer_work_data) {
 		rc = -ENOMEM;
@@ -4096,9 +4076,11 @@ static int cam_ope_mgr_create_wq(void)
 
 
 timer_work_data_failed:
-	kfree(ope_hw_mgr->msg_work_data);
+	CAM_MEM_FREE(ope_hw_mgr->msg_work_data);
+	ope_hw_mgr->msg_work_data = NULL;
 msg_work_data_failed:
-	kfree(ope_hw_mgr->cmd_work_data);
+	CAM_MEM_FREE(ope_hw_mgr->cmd_work_data);
+	ope_hw_mgr->cmd_work_data = NULL;
 cmd_work_data_failed:
 	cam_req_mgr_workq_destroy(&ope_hw_mgr->timer_work);
 timer_work_failed:
@@ -4111,24 +4093,28 @@ cmd_work_failed:
 
 static int cam_ope_create_debug_fs(void)
 {
-	int rc;
+	int rc = 0;
+	struct dentry *dbgfileptr = NULL;
 
-	if (!cam_debugfs_available())
-		return 0;
+	dbgfileptr = debugfs_create_dir("camera_ope", NULL);
 
-	rc = cam_debugfs_create_subdir("ope", &ope_hw_mgr->dentry);
-	if (rc) {
+	if (!dbgfileptr) {
 		CAM_ERR(CAM_OPE, "failed to create dentry");
-		return rc;
+		rc = ENOMEM;
+		goto end;
 	}
 
-	debugfs_create_bool("frame_dump_enable", 0644, ope_hw_mgr->dentry,
-		&ope_hw_mgr->frame_dump_enable);
+	ope_hw_mgr->dentry = dbgfileptr;
 
-	debugfs_create_bool("dump_req_data_enable", 0644, ope_hw_mgr->dentry,
-		&ope_hw_mgr->dump_req_data_enable);
+	debugfs_create_bool("frame_dump_enable", 0644,
+		ope_hw_mgr->dentry, &ope_hw_mgr->frame_dump_enable);
 
-	return 0;
+	debugfs_create_bool("dump_req_data_enable", 0644,
+		ope_hw_mgr->dentry, &ope_hw_mgr->dump_req_data_enable);
+
+end:
+	return rc;
+
 }
 
 
@@ -4146,7 +4132,7 @@ int cam_ope_hw_mgr_init(struct device_node *of_node, uint64_t *hw_mgr_hdl,
 	}
 	hw_mgr_intf = (struct cam_hw_mgr_intf *)hw_mgr_hdl;
 
-	ope_hw_mgr = kzalloc(sizeof(struct cam_ope_hw_mgr), GFP_KERNEL);
+	ope_hw_mgr = CAM_MEM_ZALLOC(sizeof(struct cam_ope_hw_mgr), GFP_KERNEL);
 	if (!ope_hw_mgr) {
 		CAM_ERR(CAM_OPE, "Unable to allocate mem for: size = %d",
 			sizeof(struct cam_ope_hw_mgr));
@@ -4178,7 +4164,7 @@ int cam_ope_hw_mgr_init(struct device_node *of_node, uint64_t *hw_mgr_hdl,
 		ope_hw_mgr->ctx[i].bitmap_size =
 			BITS_TO_LONGS(CAM_CTX_REQ_MAX) *
 			sizeof(long);
-		ope_hw_mgr->ctx[i].bitmap = kzalloc(
+		ope_hw_mgr->ctx[i].bitmap = CAM_MEM_ZALLOC(
 			ope_hw_mgr->ctx[i].bitmap_size, GFP_KERNEL);
 		if (!ope_hw_mgr->ctx[i].bitmap) {
 			CAM_ERR(CAM_OPE, "bitmap allocation failed: size = %d",
@@ -4197,7 +4183,7 @@ int cam_ope_hw_mgr_init(struct device_node *of_node, uint64_t *hw_mgr_hdl,
 
 	ope_hw_mgr->ctx_bitmap_size =
 		BITS_TO_LONGS(OPE_CTX_MAX) * sizeof(long);
-	ope_hw_mgr->ctx_bitmap = kzalloc(ope_hw_mgr->ctx_bitmap_size,
+	ope_hw_mgr->ctx_bitmap = CAM_MEM_ZALLOC(ope_hw_mgr->ctx_bitmap_size,
 		GFP_KERNEL);
 	if (!ope_hw_mgr->ctx_bitmap) {
 		rc = -ENOMEM;
@@ -4259,24 +4245,27 @@ secure_hdl_failed:
 	cam_smmu_destroy_handle(ope_hw_mgr->iommu_hdl);
 	ope_hw_mgr->iommu_hdl = -1;
 ope_get_hdl_failed:
-	cam_free_clear((void *)ope_hw_mgr->ctx_bitmap);
+	CAM_MEM_ZFREE((void *)ope_hw_mgr->ctx_bitmap,
+			ope_hw_mgr->ctx_bitmap_size);
 	ope_hw_mgr->ctx_bitmap = NULL;
 	ope_hw_mgr->ctx_bitmap_size = 0;
 	ope_hw_mgr->ctx_bits = 0;
 ctx_bitmap_alloc_failed:
-	cam_free_clear((void *)ope_hw_mgr->devices[OPE_DEV_OPE]);
+	CAM_MEM_ZFREE((void *)ope_hw_mgr->devices[OPE_DEV_OPE],
+			(ope_hw_mgr->num_ope) * (sizeof(struct cam_hw_intf *)));
 	ope_hw_mgr->devices[OPE_DEV_OPE] = NULL;
 dev_init_failed:
 ope_ctx_bitmap_failed:
 	mutex_destroy(&ope_hw_mgr->hw_mgr_mutex);
 	for (j = i - 1; j >= 0; j--) {
 		mutex_destroy(&ope_hw_mgr->ctx[j].ctx_mutex);
-		cam_free_clear((void *)ope_hw_mgr->ctx[j].bitmap);
+		CAM_MEM_ZFREE((void *)ope_hw_mgr->ctx[j].bitmap,
+				ope_hw_mgr->ctx[j].bitmap_size);
 		ope_hw_mgr->ctx[j].bitmap = NULL;
 		ope_hw_mgr->ctx[j].bitmap_size = 0;
 		ope_hw_mgr->ctx[j].bits = 0;
 	}
-	cam_free_clear((void *)ope_hw_mgr);
+	CAM_MEM_ZFREE((void *)ope_hw_mgr, sizeof(struct cam_ope_hw_mgr));
 	ope_hw_mgr = NULL;
 
 	return rc;
@@ -4286,19 +4275,20 @@ static void cam_ope_mgr_dump_pf_data(
 	struct cam_ope_hw_mgr  *hw_mgr,
 	struct cam_hw_cmd_args *hw_cmd_args)
 {
-	struct cam_ope_ctx                *ctx_data;
-	struct cam_packet                 *packet;
-	struct cam_buf_io_cfg             *io_cfg = NULL;
-	struct cam_ope_request            *ope_request;
-	struct ope_io_buf                 *io_buf = NULL;
-	struct cam_ope_match_pid_args      ope_pid_mid_args;
-	struct cam_hw_dump_pf_args        *pf_args;
-	struct cam_hw_mgr_pf_request_info *pf_req_info;
+	struct cam_ope_ctx             *ctx_data;
+	struct cam_packet              *packet;
+	struct cam_buf_io_cfg          *io_cfg = NULL;
+	struct cam_ope_request         *ope_request;
+	struct ope_io_buf              *io_buf = NULL;
+	struct cam_ope_match_pid_args  ope_pid_mid_args;
 
+	dma_addr_t   iova_addr;
 	int          device_idx;
 	bool         *ctx_found;
 	bool         io_buf_found = false;
+	size_t       src_buf_size;
 	int          i, j;
+	int32_t      mmu_hdl;
 	bool         hw_pid_support = true;
 	bool         hw_id_found = false;
 	uint32_t     *resource_type;
@@ -4306,18 +4296,13 @@ static void cam_ope_mgr_dump_pf_data(
 	int          rc = 0;
 
 	ctx_data    = (struct cam_ope_ctx *)hw_cmd_args->ctxt_to_hw_map;
-	pf_args = hw_cmd_args->u.pf_cmd_args->pf_args;
-	pf_req_info = hw_cmd_args->u.pf_cmd_args->pf_req_info;
-	rc = cam_packet_util_get_packet_addr(&packet, pf_req_info->packet_handle,
-		pf_req_info->packet_offset);
-	if (rc)
-		return rc;
-	ope_request = pf_req_info->req;
+	packet      = hw_cmd_args->u.pf_args.pf_data.packet;
+	ope_request = hw_cmd_args->u.pf_args.pf_data.req;
 
-	ope_pid_mid_args.fault_mid =  pf_args->pf_smmu_info->mid;
-	ope_pid_mid_args.fault_pid = pf_args->pf_smmu_info->pid;
-	ctx_found = &(pf_args->pf_context_info.ctx_found);
-	resource_type = &(pf_args->pf_context_info.resource_type);
+	ope_pid_mid_args.fault_mid = hw_cmd_args->u.pf_args.mid;
+	ope_pid_mid_args.fault_pid = hw_cmd_args->u.pf_args.pid;
+	ctx_found = hw_cmd_args->u.pf_args.ctx_found;
+	resource_type = hw_cmd_args->u.pf_args.resource_type;
 
 	if (ctx_data->pf_mid_found)
 		goto stripedump;
@@ -4334,7 +4319,7 @@ static void cam_ope_mgr_dump_pf_data(
 			continue;
 		for (j = 0; j < ope_hw_mgr->ope_dev_data[i]->num_hw_pid; j++) {
 			if (ope_hw_mgr->ope_dev_data[i]->hw_pid[j] ==
-					pf_args->pf_smmu_info->pid) {
+					hw_cmd_args->u.pf_args.pid) {
 				hw_id_found = true;
 				device_idx = i;
 				*ctx_found = true;
@@ -4348,8 +4333,7 @@ static void cam_ope_mgr_dump_pf_data(
 	if (i == ope_hw_mgr->num_ope) {
 		CAM_INFO(CAM_OPE,
 			"PID:%d  is not matching with any OPE HW PIDs ctx id:%d",
-			pf_args->pf_smmu_info->pid, ctx_data->ctx_id);
-		cam_packet_util_put_packet_addr(pf_req_info->packet_handle);
+			hw_cmd_args->u.pf_args.pid, ctx_data->ctx_id);
 		return;
 	}
 
@@ -4362,7 +4346,6 @@ static void cam_ope_mgr_dump_pf_data(
 	if (rc) {
 		CAM_ERR(CAM_OPE,
 			"CAM_OPE_CMD_MATCH_PID_MID failed %d", rc);
-		cam_packet_util_put_packet_addr(pf_req_info->packet_handle);
 		return;
 	}
 
@@ -4392,27 +4375,68 @@ stripedump:
 		if (io_buf_found)
 			break;
 	}
-
 iodump:
-	cam_packet_util_dump_io_bufs(packet, hw_mgr->iommu_hdl,
-		hw_mgr->iommu_sec_hdl, pf_args, hw_pid_support);
+	for (i = 0; i < packet->num_io_configs; i++) {
+		if (hw_pid_support) {
+			if (io_cfg[i].resource_type !=
+				*resource_type)
+				continue;
+		}
 
-	if (io_buf_found) {
 		for (j = 0; j < CAM_PACKET_MAX_PLANES; j++) {
-			if (j >= OPE_MAX_PLANES) {
-				CAM_INFO(CAM_OPE, "Invalid plane idx: %d", j);
+			if (!io_cfg[i].mem_handle[j])
 				break;
-			}
+			CAM_INFO(CAM_OPE, "port: %d f: %u format: %d dir %d",
+				io_cfg[i].resource_type,
+				io_cfg[i].fence,
+				io_cfg[i].format,
+				io_cfg[i].direction);
 
-			for (stripe_num = 0; stripe_num < io_buf->num_stripes[j]; stripe_num++) {
-				CAM_INFO(CAM_OPE,
-					"pln_num %d stripe_num %d width %d height %d stride %d iovaddr 0x%llx",
-					j, stripe_num, io_buf->s_io[j][stripe_num].width,
-					io_buf->s_io[j][stripe_num].height,
-					io_buf->s_io[j][stripe_num].stride,
-					io_buf->s_io[j][stripe_num].iova_addr);
+			mmu_hdl = cam_mem_is_secure_buf(
+					io_cfg[i].mem_handle[j]) ?
+					hw_mgr->iommu_sec_hdl :
+					hw_mgr->iommu_hdl;
+			rc = cam_mem_get_io_buf(io_cfg[i].mem_handle[j],
+					mmu_hdl, &iova_addr, &src_buf_size);
+			if (rc < 0) {
+				CAM_ERR(CAM_UTIL, "get src buf address fail");
+				continue;
+			}
+			if ((iova_addr & 0xFFFFFFFF) != iova_addr) {
+				CAM_ERR(CAM_OPE, "Invalid mapped address");
+				rc = -EINVAL;
+				continue;
+			}
+			CAM_INFO(CAM_OPE,
+				"pln %u w %u h %u stride %u slice %u size %d addr 0x%x offset 0x%x memh %x",
+				j, io_cfg[i].planes[j].width,
+				io_cfg[i].planes[j].height,
+				io_cfg[i].planes[j].plane_stride,
+				io_cfg[i].planes[j].slice_height,
+				(int32_t)src_buf_size,
+				(unsigned int)iova_addr,
+				io_cfg[i].offsets[j],
+				io_cfg[i].mem_handle[j]);
+
+			if (io_buf_found) {
+				if (j >= OPE_MAX_PLANES) {
+					CAM_ERR(CAM_OPE, "Invalid plane idx: %d", j);
+					break;
+				}
+
+				for (stripe_num = 0; stripe_num < io_buf->num_stripes[j];
+						stripe_num++) {
+					CAM_INFO(CAM_OPE,
+						"pln_num %d stripe_num %d width %d height %d stride %d io vaddr 0x%x",
+						j, stripe_num, io_buf->s_io[j][stripe_num].width,
+						io_buf->s_io[j][stripe_num].height,
+						io_buf->s_io[j][stripe_num].stride,
+						io_buf->s_io[j][stripe_num].iova_addr);
+				}
 			}
 		}
+		if (hw_pid_support)
+			return;
 	}
-	cam_packet_util_put_packet_addr(pf_req_info->packet_handle);
 }
+

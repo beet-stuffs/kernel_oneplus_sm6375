@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Copyright (c) 2019-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2023 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2019-2020, The Linux Foundation. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
 #include <linux/module.h>
@@ -21,6 +21,7 @@
 #include "ope_hw_100.h"
 #include "ope_dev_intf.h"
 #include "camera_main.h"
+#include "cam_mem_mgr_api.h"
 
 static struct cam_ope_hw_intf_data cam_ope_dev_list[OPE_DEV_MAX];
 static struct cam_ope_device_hw_info ope_hw_info;
@@ -30,6 +31,8 @@ EXPORT_SYMBOL(ope_soc_info);
 static struct hw_version_reg ope_hw_version_reg = {
 	.hw_ver = 0x0,
 };
+
+static char ope_dev_name[8];
 
 static int cam_ope_init_hw_version(struct cam_hw_soc_info *soc_info,
 	struct cam_ope_device_core_info *core_info)
@@ -127,21 +130,25 @@ static int cam_ope_component_bind(struct device *dev,
 	of_property_read_u32(pdev->dev.of_node,
 		"cell-index", &hw_idx);
 
-	ope_dev_intf = kzalloc(sizeof(struct cam_hw_intf), GFP_KERNEL);
+	ope_dev_intf = CAM_MEM_ZALLOC(sizeof(struct cam_hw_intf), GFP_KERNEL);
 	if (!ope_dev_intf)
 		return -ENOMEM;
 
 	ope_dev_intf->hw_idx = hw_idx;
 	ope_dev_intf->hw_type = OPE_DEV_OPE;
-	ope_dev = kzalloc(sizeof(struct cam_hw_info), GFP_KERNEL);
+	ope_dev = CAM_MEM_ZALLOC(sizeof(struct cam_hw_info), GFP_KERNEL);
 	if (!ope_dev) {
 		rc = -ENOMEM;
 		goto ope_dev_alloc_failed;
 	}
 
+	memset(ope_dev_name, 0, sizeof(ope_dev_name));
+	snprintf(ope_dev_name, sizeof(ope_dev_name),
+		"ope%1u", ope_dev_intf->hw_idx);
+
 	ope_dev->soc_info.pdev = pdev;
 	ope_dev->soc_info.dev = &pdev->dev;
-	ope_dev->soc_info.dev_name = pdev->name;
+	ope_dev->soc_info.dev_name = ope_dev_name;
 	ope_dev_intf->hw_priv = ope_dev;
 	ope_dev_intf->hw_ops.init = cam_ope_init_hw;
 	ope_dev_intf->hw_ops.deinit = cam_ope_deinit_hw;
@@ -162,7 +169,7 @@ static int cam_ope_component_bind(struct device *dev,
 	platform_set_drvdata(pdev, ope_dev_intf);
 
 
-	ope_dev->core_info = kzalloc(sizeof(struct cam_ope_device_core_info),
+	ope_dev->core_info = CAM_MEM_ZALLOC(sizeof(struct cam_ope_device_core_info),
 		GFP_KERNEL);
 	if (!ope_dev->core_info) {
 		rc = -ENOMEM;
@@ -199,7 +206,7 @@ static int cam_ope_component_bind(struct device *dev,
 		goto enable_soc_failed;
 	}
 	cpas_vote.ahb_vote.type = CAM_VOTE_ABSOLUTE;
-	cpas_vote.ahb_vote.vote.level = CAM_LOWSVS_D1_VOTE;
+	cpas_vote.ahb_vote.vote.level = CAM_SVS_VOTE;
 	cpas_vote.axi_vote.num_paths = 1;
 	cpas_vote.axi_vote.axi_path[0].path_data_type =
 		CAM_AXI_PATH_DATA_OPE_WR_VID;
@@ -251,11 +258,14 @@ enable_soc_failed:
 register_cpas_failed:
 init_soc_failed:
 ope_match_dev_failed:
-	kfree(ope_dev->core_info);
+	CAM_MEM_FREE(ope_dev->core_info);
+	ope_dev->core_info = NULL;
 ope_core_alloc_failed:
-	kfree(ope_dev);
+	CAM_MEM_FREE(ope_dev);
+	ope_dev = NULL;
 ope_dev_alloc_failed:
-	kfree(ope_dev_intf);
+	CAM_MEM_FREE(ope_dev_intf);
+	ope_dev_intf = NULL;
 	return rc;
 }
 

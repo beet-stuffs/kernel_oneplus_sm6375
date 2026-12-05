@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Copyright (c) 2017-2021, The Linux Foundation. All rights reserved.
+ * Copyright (c) 2017-2020, The Linux Foundation. All rights reserved.
  * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
@@ -150,8 +150,7 @@ static int cam_lrme_mgr_util_packet_validate(struct cam_packet *packet,
 static int cam_lrme_mgr_util_prepare_io_buffer(int32_t iommu_hdl,
 	struct cam_hw_prepare_update_args *prepare,
 	struct cam_lrme_hw_io_buffer *input_buf,
-	struct cam_lrme_hw_io_buffer *output_buf, uint32_t io_buf_size,
-	struct list_head *buf_tracker)
+	struct cam_lrme_hw_io_buffer *output_buf, uint32_t io_buf_size)
 {
 	int rc = -EINVAL;
 	uint32_t num_in_buf, num_out_buf, i, j, plane;
@@ -178,7 +177,7 @@ static int cam_lrme_mgr_util_prepare_io_buffer(int32_t iommu_hdl,
 				break;
 
 			rc = cam_mem_get_io_buf(io_cfg[i].mem_handle[plane],
-				iommu_hdl, &io_addr[plane], &size, NULL, buf_tracker);
+				iommu_hdl, &io_addr[plane], &size);
 			if (rc) {
 				CAM_ERR(CAM_LRME, "Cannot get io buf for %d %d",
 					plane, rc);
@@ -339,7 +338,6 @@ static int cam_lrme_mgr_util_prepare_hw_update_entries(
 			CAM_ERR(CAM_LRME, "Exceed max num of entry");
 			return -EINVAL;
 		}
-
 		hw_entry[num_entry].handle = cmd_desc[i].mem_handle;
 		hw_entry[num_entry].len = cmd_desc[i].length;
 		hw_entry[num_entry].offset = cmd_desc[i].offset;
@@ -367,9 +365,9 @@ static void cam_lrme_mgr_util_put_frame_req(
 
 	mutex_lock(lock);
 	if (free_buffer)
-		cam_mem_put_cpu_buf(frame_req->hw_update_entries[0]->handle)
+		cam_mem_put_cpu_buf(frame_req->hw_update_entries[0]->handle);
 
-	list_add_tail(frame_req->frame_list, src_list);
+	list_add_tail(&frame_req->frame_list, src_list);
 	mutex_unlock(lock);
 }
 
@@ -443,22 +441,27 @@ static int cam_lrme_mgr_util_submit_req(void *priv, void *data)
 			CAM_LRME_HW_CMD_SUBMIT,
 			&submit_args, sizeof(struct cam_lrme_hw_submit_args));
 
-		if (rc == -EBUSY)
-			CAM_DBG(CAM_LRME, "device busy");
-		else if (rc)
-			CAM_ERR(CAM_LRME, "submit request failed rc %d", rc);
 		if (rc) {
-			req_prio == 0 ? mutex_lock(&hw_device->high_req_lock) :
-				mutex_lock(&hw_device->normal_req_lock);
-			list_add(&frame_req->frame_list,
-				(req_prio == 0 ?
-				 &hw_device->frame_pending_list_high :
-				 &hw_device->frame_pending_list_normal));
-			req_prio == 0 ? mutex_unlock(&hw_device->high_req_lock) :
-				mutex_unlock(&hw_device->normal_req_lock);
+			if (rc == -EBUSY) {
+				CAM_DBG(CAM_LRME, "device busy");
+
+				req_prio == 0 ?
+					mutex_lock(&hw_device->high_req_lock) :
+					mutex_lock(&hw_device->normal_req_lock);
+				list_add(&frame_req->frame_list,
+					(req_prio == 0 ?
+					&hw_device->frame_pending_list_high :
+					&hw_device->frame_pending_list_normal));
+				req_prio == 0 ?
+					mutex_unlock(&hw_device->high_req_lock) :
+					mutex_unlock(
+						&hw_device->normal_req_lock);
+				rc = 0;
+			} else
+				CAM_ERR(CAM_LRME,
+					"submit request failed for frame req id: %llu rc %d",
+					frame_req->req_id, rc);
 		}
-		if (rc == -EBUSY)
-			rc = 0;
 	} else {
 		req_prio == 0 ? mutex_lock(&hw_device->high_req_lock) :
 			mutex_lock(&hw_device->normal_req_lock);
@@ -536,10 +539,10 @@ static int cam_lrme_mgr_cb(void *data,
 	frame_req = cb_args->frame_req;
 
 	if (cb_args->cb_type & CAM_LRME_CB_PUT_FRAME) {
-		memset(frame_req, 0x0, sizeof(*frame_req));
-		INIT_LIST_HEAD(&frame_req->frame_list);
 		cam_lrme_mgr_util_put_frame_req(&hw_mgr->frame_free_list,
 				frame_req, &hw_mgr->free_req_lock, true);
+		memset(frame_req, 0x0, sizeof(*frame_req));
+		INIT_LIST_HEAD(&frame_req->frame_list);
 		cb_args->cb_type &= ~CAM_LRME_CB_PUT_FRAME;
 		frame_req = NULL;
 	}
@@ -579,11 +582,11 @@ static int cam_lrme_mgr_cb(void *data,
 		CAM_ERR(CAM_LRME, "No cb function");
 	}
 
+	cam_lrme_mgr_util_put_frame_req(&hw_mgr->frame_free_list,
+				frame_req,
+				&hw_mgr->free_req_lock, true);
 	memset(frame_req, 0x0, sizeof(*frame_req));
 	INIT_LIST_HEAD(&frame_req->frame_list);
-	cam_lrme_mgr_util_put_frame_req(&hw_mgr->frame_free_list,
-				&frame_req->frame_list,
-				&hw_mgr->free_req_lock, true);
 
 	rc = cam_lrme_mgr_util_schedule_frame_req(hw_mgr, hw_device);
 
@@ -728,6 +731,7 @@ static int cam_lrme_mgr_hw_flush(void *hw_mgr_priv, void *hw_flush_args)
 	struct cam_hw_flush_args *args;
 	struct cam_lrme_device *hw_device;
 	struct cam_lrme_frame_request *frame_req = NULL, *req_to_flush = NULL;
+	struct cam_lrme_frame_request *frame_req_temp = NULL;
 	struct cam_lrme_frame_request **req_list = NULL;
 	uint32_t device_index;
 	struct cam_lrme_hw_flush_args lrme_flush_args;
@@ -752,12 +756,26 @@ static int cam_lrme_mgr_hw_flush(void *hw_mgr_priv, void *hw_flush_args)
 		goto end;
 	}
 
+	mutex_lock(&hw_device->high_req_lock);
+	list_for_each_entry_safe(frame_req, frame_req_temp,
+		&hw_device->frame_pending_list_high, frame_list) {
+		list_del_init(&frame_req->frame_list);
+	}
+	mutex_unlock(&hw_device->high_req_lock);
+
+	mutex_lock(&hw_device->normal_req_lock);
+	list_for_each_entry_safe(frame_req, frame_req_temp,
+		&hw_device->frame_pending_list_normal, frame_list) {
+		list_del_init(&frame_req->frame_list);
+	}
+	mutex_unlock(&hw_device->normal_req_lock);
+
 	req_list = (struct cam_lrme_frame_request **)args->flush_req_pending;
 	for (i = 0; i < args->num_req_pending; i++) {
 		frame_req = req_list[i];
-		memset(frame_req, 0x0, sizeof(*frame_req));
 		cam_lrme_mgr_util_put_frame_req(&hw_mgr->frame_free_list,
-			&frame_req->frame_list, &hw_mgr->free_req_lock, true);
+			frame_req, &hw_mgr->free_req_lock, true);
+		memset(frame_req, 0x0, sizeof(*frame_req));
 	}
 
 	req_list = (struct cam_lrme_frame_request **)args->flush_req_active;
@@ -771,7 +789,7 @@ static int cam_lrme_mgr_hw_flush(void *hw_mgr_priv, void *hw_flush_args)
 			list_del_init(&frame_req->frame_list);
 			cam_lrme_mgr_util_put_frame_req(
 				&hw_mgr->frame_free_list,
-				&frame_req->frame_list,
+				frame_req,
 				&hw_mgr->free_req_lock, true);
 		} else
 			req_to_flush = frame_req;
@@ -937,7 +955,7 @@ static int cam_lrme_mgr_hw_prepare_update(void *hw_mgr_priv,
 		kmd_buf.size, kmd_buf.used_bytes);
 
 	rc = cam_packet_util_process_patches(args->packet,
-		hw_mgr->device_iommu.non_secure, hw_mgr->device_iommu.secure, false);
+		hw_mgr->device_iommu.non_secure, hw_mgr->device_iommu.secure);
 	if (rc) {
 		CAM_ERR(CAM_LRME, "Patch packet failed, rc=%d", rc);
 		return rc;
@@ -949,7 +967,7 @@ static int cam_lrme_mgr_hw_prepare_update(void *hw_mgr_priv,
 	rc = cam_lrme_mgr_util_prepare_io_buffer(
 		hw_mgr->device_iommu.non_secure, args,
 		config_args.input_buf, config_args.output_buf,
-		CAM_LRME_MAX_IO_BUFFER, args->buf_tracker);
+		CAM_LRME_MAX_IO_BUFFER);
 	if (rc) {
 		CAM_ERR(CAM_LRME, "Error in prepare IO Buf %d", rc);
 		goto error;
@@ -1029,11 +1047,11 @@ static int cam_lrme_mgr_hw_config(void *hw_mgr_priv,
 	if (priority == CAM_LRME_PRIORITY_HIGH) {
 		cam_lrme_mgr_util_put_frame_req(
 			&hw_device->frame_pending_list_high,
-			&frame_req->frame_list, &hw_device->high_req_lock, false);
+			frame_req, &hw_device->high_req_lock, false);
 	} else {
 		cam_lrme_mgr_util_put_frame_req(
 			&hw_device->frame_pending_list_normal,
-			&frame_req->frame_list, &hw_device->normal_req_lock, false);
+			frame_req, &hw_device->normal_req_lock, false);
 	}
 
 	CAM_DBG(CAM_LRME, "schedule req %llu", frame_req->req_id);
@@ -1047,21 +1065,21 @@ static int cam_lrme_mgr_create_debugfs_entry(void)
 	int rc = 0;
 	struct dentry *dbgfileptr = NULL;
 
-	if (!cam_debugfs_available())
-		return 0;
-
-	rc = cam_debugfs_create_subdir("lrme", &dbgfileptr);
-	if (rc) {
+	dbgfileptr = debugfs_create_dir("camera_lrme", NULL);
+	if (!dbgfileptr) {
 		CAM_ERR(CAM_ISP,"DebugFS could not create directory!");
-		return -ENOENT;
+		rc = -ENOENT;
+		goto err;
 	}
 	/* Store parent inode for cleanup in caller */
 	g_lrme_hw_mgr.debugfs_entry.dentry = dbgfileptr;
 
-	debugfs_create_bool("dump_register", 0644, g_lrme_hw_mgr.debugfs_entry.dentry,
+	debugfs_create_bool("dump_register", 0644,
+		g_lrme_hw_mgr.debugfs_entry.dentry,
 		&g_lrme_hw_mgr.debugfs_entry.dump_register);
 
-	return 0;
+err:
+	return rc;
 }
 
 static void cam_req_mgr_process_workq_cam_lrme_device_submit_worker(
@@ -1171,6 +1189,7 @@ int cam_lrme_hw_mgr_deinit(void)
 {
 	mutex_destroy(&g_lrme_hw_mgr.hw_mgr_mutex);
 	mutex_destroy(&g_lrme_hw_mgr.free_req_lock);
+	debugfs_remove_recursive(g_lrme_hw_mgr.debugfs_entry.dentry);
 	memset(&g_lrme_hw_mgr, 0x0, sizeof(g_lrme_hw_mgr));
 
 	return 0;

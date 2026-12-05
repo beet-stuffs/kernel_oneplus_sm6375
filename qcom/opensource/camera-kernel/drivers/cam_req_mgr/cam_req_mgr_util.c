@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2017-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2023 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
 #define pr_fmt(fmt) "CAM-REQ-MGR_UTIL %s:%d " fmt, __func__, __LINE__
@@ -10,12 +10,14 @@
 #include <linux/of_platform.h>
 #include <linux/slab.h>
 #include <linux/mutex.h>
-#include <linux/spinlock_types.h>
+#include <linux/spinlock.h>
 #include <linux/random.h>
 #include <media/cam_req_mgr.h>
 #include "cam_req_mgr_util.h"
 #include "cam_debug_util.h"
+#include "cam_context.h"
 #include "cam_subdev.h"
+#include "cam_mem_mgr_api.h"
 
 static struct cam_req_mgr_util_hdl_tbl *hdl_tbl;
 static DEFINE_SPINLOCK(hdl_tbl_lock);
@@ -32,13 +34,13 @@ int cam_req_mgr_util_init(void)
 		goto hdl_tbl_check_failed;
 	}
 
-	hdl_tbl_local = kzalloc(sizeof(*hdl_tbl), GFP_KERNEL);
+	hdl_tbl_local = CAM_MEM_ZALLOC(sizeof(*hdl_tbl), GFP_KERNEL);
 	if (!hdl_tbl_local) {
 		rc = -ENOMEM;
 		goto hdl_tbl_alloc_failed;
 	}
 	bitmap_size = BITS_TO_LONGS(CAM_REQ_MGR_MAX_HANDLES_V2) * sizeof(long);
-	hdl_tbl_local->bitmap = kzalloc(bitmap_size, GFP_KERNEL);
+	hdl_tbl_local->bitmap = CAM_MEM_ZALLOC(bitmap_size, GFP_KERNEL);
 	if (!hdl_tbl_local->bitmap) {
 		rc = -ENOMEM;
 		goto bitmap_alloc_fail;
@@ -49,8 +51,10 @@ int cam_req_mgr_util_init(void)
 	if (hdl_tbl) {
 		spin_unlock_bh(&hdl_tbl_lock);
 		rc = -EEXIST;
-		kfree(hdl_tbl_local->bitmap);
-		kfree(hdl_tbl_local);
+		CAM_MEM_FREE(hdl_tbl_local->bitmap);
+		hdl_tbl_local->bitmap = NULL;
+		CAM_MEM_FREE(hdl_tbl_local);
+		hdl_tbl_local = NULL;
 		goto hdl_tbl_check_failed;
 	}
 	hdl_tbl = hdl_tbl_local;
@@ -59,8 +63,8 @@ int cam_req_mgr_util_init(void)
 	return rc;
 
 bitmap_alloc_fail:
-	kfree(hdl_tbl_local);
-	hdl_tbl = NULL;
+	CAM_MEM_FREE(hdl_tbl_local);
+	hdl_tbl_local = NULL;
 hdl_tbl_alloc_failed:
 hdl_tbl_check_failed:
 	return rc;
@@ -75,51 +79,13 @@ int cam_req_mgr_util_deinit(void)
 		return -EINVAL;
 	}
 
-	kfree(hdl_tbl->bitmap);
+	CAM_MEM_FREE(hdl_tbl->bitmap);
 	hdl_tbl->bitmap = NULL;
-	kfree(hdl_tbl);
+	CAM_MEM_FREE(hdl_tbl);
 	hdl_tbl = NULL;
 	spin_unlock_bh(&hdl_tbl_lock);
 
 	return 0;
-}
-
-int cam_handle_validate(int32_t session_hdl, int32_t handle)
-{
-	int idx, rc = 0;
-
-	spin_lock_bh(&hdl_tbl_lock);
-	if (!hdl_tbl) {
-		CAM_ERR(CAM_CRM, "Hdl tbl is NULL");
-		rc = -EINVAL;
-		goto out;
-	}
-
-	idx = CAM_REQ_MGR_GET_HDL_IDX(handle);
-	if (idx < 0 || idx >= CAM_REQ_MGR_MAX_HANDLES_V2) {
-		CAM_ERR(CAM_CRM, "Invalid index:%d for handle: 0x%x", idx, handle);
-		rc = -EINVAL;
-		goto out;
-	}
-
-	if (hdl_tbl->hdl[idx].state != HDL_ACTIVE) {
-		CAM_ERR(CAM_CRM, "Invalid state:%d", hdl_tbl->hdl[idx].state);
-		rc = -EINVAL;
-		goto out;
-	}
-
-	if (hdl_tbl->hdl[idx].session_hdl != session_hdl ||
-		hdl_tbl->hdl[idx].hdl_value != handle) {
-		CAM_ERR(CAM_CRM, "Exp ses_hdl: 0x%x ses_hdl: 0x%x Exp hdl: 0x%x hdl: 0x%x",
-			hdl_tbl->hdl[idx].session_hdl, session_hdl, hdl_tbl->hdl[idx].hdl_value,
-			handle);
-		rc = -EINVAL;
-		goto out;
-	}
-
-out:
-	spin_unlock_bh(&hdl_tbl_lock);
-	return rc;
 }
 
 int cam_req_mgr_util_free_hdls(void)
@@ -218,9 +184,9 @@ int32_t cam_create_device_hdl(struct cam_create_dev_hdl *hdl_data)
 	int32_t handle;
 	bool crm_active;
 
-	crm_active = cam_req_mgr_is_open();
+	crm_active = cam_req_mgr_is_open(CAM_CRM);
 	if (!crm_active) {
-		CAM_ERR(CAM_ICP, "CRM is not ACTIVE");
+		CAM_ERR(CAM_CRM, "CRM is not ACTIVE");
 		return -EINVAL;
 	}
 
@@ -252,6 +218,36 @@ int32_t cam_create_device_hdl(struct cam_create_dev_hdl *hdl_data)
 
 	pr_debug("%s: handle = 0x%x idx = %d\n", __func__, handle, idx);
 	return handle;
+}
+
+int32_t cam_get_dev_handle_info(uint64_t handle,
+	struct cam_context **ctx, int32_t dev_index)
+{
+	int32_t idx;
+	struct v4l2_subdev *sd = (struct v4l2_subdev *)handle;
+
+	for (idx = dev_index + 1; idx < CAM_REQ_MGR_MAX_HANDLES_V2; idx++) {
+		if (hdl_tbl->hdl[idx].state == HDL_ACTIVE) {
+			*ctx = (struct cam_context *)cam_get_device_priv(
+					hdl_tbl->hdl[idx].hdl_value);
+			if ((*ctx) && !strcmp(sd->name, (*ctx)->dev_name))
+				return idx;
+		}
+	}
+	*ctx = NULL;
+	return CAM_REQ_MGR_MAX_HANDLES_V2;
+}
+
+uint64_t cam_get_dev_handle_status(void)
+{
+	int32_t idx;
+	uint64_t active_dev_hdls = 0;
+
+	for (idx = 0; idx < CAM_REQ_MGR_MAX_HANDLES_V2; idx++)
+		if (hdl_tbl->hdl[idx].state == HDL_ACTIVE)
+			active_dev_hdls |= hdl_tbl->hdl[idx].dev_id;
+
+	return active_dev_hdls;
 }
 
 int32_t cam_create_link_hdl(struct cam_create_dev_hdl *hdl_data)

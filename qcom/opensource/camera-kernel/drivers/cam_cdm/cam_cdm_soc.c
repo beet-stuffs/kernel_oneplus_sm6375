@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Copyright (c) 2017-2021, The Linux Foundation. All rights reserved.
+ * Copyright (c) 2017-2020, The Linux Foundation. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
 #include <linux/delay.h>
@@ -16,6 +17,7 @@
 #include "cam_soc_util.h"
 #include "cam_io_util.h"
 #include "cam_cdm_soc.h"
+#include "cam_mem_mgr_api.h"
 
 #define CAM_CDM_OFFSET_FROM_REG(x, y) ((x)->offsets[y].offset)
 #define CAM_CDM_ATTR_FROM_REG(x, y) ((x)->offsets[y].attribute)
@@ -115,15 +117,8 @@ int cam_cdm_soc_load_dt_private(struct platform_device *pdev,
 	}
 
 	cdm_pvt_data->is_single_ctx_cdm =
-		of_property_read_bool(pdev->dev.of_node, "single-context-cdm");
-
-	rc = of_property_read_u32(pdev->dev.of_node, "cam_hw_pid", &cdm_pvt_data->pid);
-	if (rc)
-		cdm_pvt_data->pid = -1;
-
-	rc = of_property_read_u32(pdev->dev.of_node, "cam-hw-mid", &cdm_pvt_data->mid);
-	if (rc)
-		cdm_pvt_data->mid = -1;
+		of_property_read_bool(pdev->dev.of_node,
+			"single-context-cdm");
 
 	rc = of_property_read_u8(pdev->dev.of_node, "cdm-priority-group",
 			&cdm_pvt_data->priority_group);
@@ -190,7 +185,7 @@ int cam_hw_cdm_soc_get_dt_properties(struct cam_hw_info *cdm_hw,
 		goto end;
 	}
 
-	soc_ptr->soc_private = kzalloc(
+	soc_ptr->soc_private = CAM_MEM_ZALLOC(
 			sizeof(struct cam_cdm_private_dt_data),
 			GFP_KERNEL);
 	if (!soc_ptr->soc_private)
@@ -222,7 +217,7 @@ int cam_hw_cdm_soc_get_dt_properties(struct cam_hw_info *cdm_hw,
 
 error:
 	rc = -EINVAL;
-	kfree(soc_ptr->soc_private);
+	CAM_MEM_FREE(soc_ptr->soc_private);
 	soc_ptr->soc_private = NULL;
 end:
 	return rc;
