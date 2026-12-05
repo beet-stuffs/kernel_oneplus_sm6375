@@ -21,6 +21,8 @@ obj-y += nfc/
 # stock 6.1 msm_video (hardware video codec)
 export VIDEO_BUILTIN := y
 obj-y += video/
+export CAMERA_BUILTIN := y
+obj-y += camera/
 # stock 6.1 IPA (modem data hardware)
 obj-y += dataipa/rmnet_mem/
 obj-y += dataipa/drivers/platform/msm/
