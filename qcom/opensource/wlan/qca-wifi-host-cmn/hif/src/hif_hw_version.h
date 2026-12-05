@@ -39,16 +39,15 @@
 #define WCN3990_v2_1                    0x40010002
 #define WCN3998                         0x40030001
 #define AR900B_REV_2                    0x1
-#define MANGO_V1                        0xDEADBEEF	// TODO Define this
-#define PEACH_V1                        0x40210100
 #define KIWI_V1                         0x40170100
 #define KIWI_V2                         0x40170200
 #define QCA6490_v2_1                    0x400c1211
 #define QCA6490_v2                      0x400c0200
+#define QCA6490_V2_2                    0x400C0210
+#define WCN3990_v2_2                    0x400f0000
 #define WCN6750_V1                      0x40140110
 #define WCN6750_V2                      0x40140120
-#define WCN6450_V1			0x40200100
-#define WCN6450_V2			0x40200200
+#define WCN6450_V1                      0x40200100
 #define WCN3990_TALOS                   0x40670000
 #define WCN3990_MOOREA                  0x40090000
 #define WCN3990_SAIPAN                  0x400B0000

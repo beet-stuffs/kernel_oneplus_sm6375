@@ -33,7 +33,6 @@
 #include "qdf_trace.h"
 #include "qdf_module.h"
 #include "wifi_pos_utils_pub.h"
-#include "wlan_objmgr_vdev_obj.h"
 #include "wlan_cmn.h"
 
 struct wlan_objmgr_psoc;
@@ -61,8 +60,8 @@ struct wifi_pos_req_msg;
 #define wifipos_nofl_debug(params...) \
 	QDF_TRACE_DEBUG_NO_FL(QDF_MODULE_ID_WIFIPOS, params)
 
+#define OEM_APP_SIGNATURE_LEN      16
 #define OEM_APP_SIGNATURE_STR      "QUALCOMM-OEM-APP"
-#define OEM_APP_SIGNATURE_LEN      (sizeof(OEM_APP_SIGNATURE_STR) - 1)
 
 #ifndef OEM_DATA_RSP_SIZE
 #define OEM_DATA_RSP_SIZE 1724
@@ -76,10 +75,10 @@ struct wifi_pos_req_msg;
  * @vdev_id: vdev id
  *
  */
-struct app_reg_rsp_vdev_info {
+struct qdf_packed app_reg_rsp_vdev_info {
 	uint8_t dev_mode;
 	uint8_t vdev_id;
-} qdf_packed;
+};
 
 /**
  * struct wifi_app_reg_rsp - app registration response struct
@@ -87,7 +86,7 @@ struct app_reg_rsp_vdev_info {
  * @vdevs: array indicating all active vdev's information
  *
  */
-struct wifi_app_reg_rsp {
+struct qdf_packed wifi_app_reg_rsp {
 	uint8_t num_inf;
 	QDF_FLEX_ARRAY(struct app_reg_rsp_vdev_info, vdevs);
 } qdf_packed;
@@ -129,12 +128,12 @@ struct oem_data_rsp {
  * @dest_mac: Mac address of the sta in the request.
  * @reserved: Reserved in error report.
  */
-struct wifi_pos_err_rpt {
+struct qdf_packed wifi_pos_err_rpt {
 	uint32_t tag_len;
 	uint32_t info;
 	uint8_t  dest_mac[QDF_MAC_ADDR_SIZE + 2];
 	uint32_t reserved;
-} qdf_packed;
+};
 
 #define OEM_MSG_RSP_HEAD_TAG_ID 33
 #define OEM_MEAS_RSP_HEAD_TAG_ID 41
@@ -145,10 +144,10 @@ struct wifi_pos_err_rpt {
  * @req_id: id corresponding to the request.
  * @fragment_info: Valid only for fragments.
  * @pdev_id: pdev_id of radion.
- * @time_left: time left in the measurement req.
+ * @time_left: time left in the measurment req.
  * @err_rpt: Error report data.
  */
-struct wifi_pos_err_msg_report {
+struct qdf_packed wifi_pos_err_msg_report {
 	uint32_t msg_tag_len;
 	uint32_t msg_subtype;
 	uint32_t req_id;
@@ -156,14 +155,14 @@ struct wifi_pos_err_msg_report {
 	uint32_t pdev_id;
 	uint32_t time_left;
 	struct wifi_pos_err_rpt err_rpt;
-} qdf_packed;
+};
 
 /**
  * struct wifi_pos_dma_rings_cap - capabilities requested by firmware.
  * @pdev_id: pdev_id or mac_id of ring
  * @min_num_ptr: minimum depth of ring required
  * @min_buf_size: minimum size of each buffer
- * @min_buf_align: minimum alignment of buffer memory
+ * @min_buf_align: minimum allignment of buffer memory
  */
 struct wifi_pos_dma_rings_cap {
 	uint32_t pdev_id;
@@ -191,7 +190,6 @@ struct wifi_pos_dma_buf_info {
  * struct wifi_pos_dma_rings_cfg - DMA ring parameters to be programmed to FW.
  * @pdev_id: pdev_id of ring
  * @num_ptr: depth of ring
- * @ring_alloc_size: size of the ring allocation
  * @base_paddr_unaligned: base physical addr unaligned
  * @base_vaddr_unaligned: base virtual addr unaligned
  * @base_paddr_aligned: base physical addr aligned
@@ -218,23 +216,6 @@ typedef void (*wifi_pos_send_rsp_handler)(struct wlan_objmgr_psoc *, uint32_t,
 					  uint32_t, uint8_t *);
 
 /**
- * struct wifi_pos_legacy_ops  - wifi pos module legacy callbacks
- * @pasn_peer_create_cb: PASN peer create callback
- * @pasn_peer_delete_cb: PASN peer delete callback
- * @pasn_vdev_delete_resume_cb: PASN resume vdev delete callback
- */
-struct wifi_pos_legacy_ops {
-	QDF_STATUS (*pasn_peer_create_cb)(struct wlan_objmgr_psoc *psoc,
-					  struct qdf_mac_addr *peer_addr,
-					  uint8_t vdev_id);
-	QDF_STATUS (*pasn_peer_delete_cb)(struct wlan_objmgr_psoc *psoc,
-					  struct qdf_mac_addr *peer_addr,
-					  uint8_t vdev_id,
-					  bool no_fw_peer_delete);
-	QDF_STATUS (*pasn_vdev_delete_resume_cb)(struct wlan_objmgr_vdev *vdev);
-};
-
-/**
  * struct wifi_pos_psoc_priv_obj - psoc obj data for wifi_pos
  * @app_pid: pid of app registered to host driver
  * @is_app_registered: indicates if app is registered
@@ -256,11 +237,8 @@ struct wifi_pos_legacy_ops {
  * @dma_cfg: DMA ring cfg to be programmed to firmware
  * @dma_buf_pool: DMA buffer pools maintained at host: this will be 2-D array
  * where with num_rows = number of rings num_elements in each row = ring depth
- * @osif_cb: Callbacks to OS_IF
  * @wifi_pos_lock: lock to access wifi pos priv object
  * @oem_6g_support_disable: oem target 6ghz support is disabled if set
- * @enable_rsta_secure_ltf_support: Enable RSTA secure LTF support
- * @enable_rsta_11az_ranging: Enable RSTA 802.11 az secure ranging support
  * @wifi_pos_req_handler: function pointer to handle TLV or non-TLV
  * @wifi_pos_send_rsp: function pointer to send msg to userspace APP
  * @wifi_pos_get_phy_mode: function pointer to get wlan phymode for given
@@ -273,7 +251,6 @@ struct wifi_pos_legacy_ops {
  * @wifi_pos_measurement_request_notification: Call this API when the driver
  *                                             receives measurement request
  *                                             from the LOWI application
- * @legacy_ops: wifi pos legacy callbacks
  * @rsp_version: rsp version
  *
  * wifi pos request messages
@@ -285,8 +262,6 @@ struct wifi_pos_legacy_ops {
  *|          |resp |init |resp  |init  |resp   |init   |resp |init |
  *+----------+-----+-----+------+------+-------+-------+-----+-----+
  * resp - responder role; init- initiator role
- * @wifi_pos_get_max_fw_phymode_for_channels: function pointer to get max
- *            supported FW phymode for the given channels
  *
  */
 struct wifi_pos_psoc_priv_obj {
@@ -311,13 +286,8 @@ struct wifi_pos_psoc_priv_obj {
 	struct wifi_pos_dma_rings_cfg *dma_cfg;
 	struct wifi_pos_dma_buf_info **dma_buf_pool;
 
-	struct wifi_pos_osif_ops *osif_cb;
-
 	qdf_spinlock_t wifi_pos_lock;
 	bool oem_6g_support_disable;
-	bool enable_rsta_secure_ltf_support;
-	uint32_t enable_rsta_11az_ranging;
-	struct wifi_pos_legacy_ops *legacy_ops;
 	QDF_STATUS (*wifi_pos_req_handler)(struct wlan_objmgr_psoc *psoc,
 				    struct wifi_pos_req_msg *req);
 	wifi_pos_send_rsp_handler wifi_pos_send_rsp;
@@ -335,10 +305,6 @@ struct wifi_pos_psoc_priv_obj {
 			struct wlan_objmgr_pdev *pdev,
 			struct rtt_channel_info *chinfo);
 	uint32_t rsp_version;
-	QDF_STATUS (*wifi_pos_get_max_fw_phymode_for_channels)(
-			struct wlan_objmgr_pdev *pdev,
-			struct wifi_pos_channel_power *chan_list,
-			uint16_t wifi_pos_num_chans);
 };
 
 /**
@@ -387,7 +353,7 @@ void wifi_pos_set_psoc(struct wlan_objmgr_psoc *psoc);
 struct wlan_objmgr_psoc *wifi_pos_get_psoc(void);
 
 /**
- * wifi_pos_clear_psoc: API to clear global PSOC object
+ * wifi_pos_get_psoc: API to clear global PSOC object
  *
  * Return: none.
  */
@@ -418,16 +384,6 @@ uint32_t wifi_pos_get_app_pid(struct wlan_objmgr_psoc *psoc);
  * Return: true if app is registered, false otherwise
  */
 bool wifi_pos_is_app_registered(struct wlan_objmgr_psoc *psoc);
-
-/**
- * wifi_pos_get_vdev_priv_obj() - Get WIfi pos module vdev private
- * object
- * @vdev: vdev pointer
- *
- * Return: Pointer to vdev private obj
- */
-struct wifi_pos_vdev_priv_obj *
-wifi_pos_get_vdev_priv_obj(struct wlan_objmgr_vdev *vdev);
 
 #endif /* _WIFI_POS_UTILS_H_ */
 #endif /* WIFI_POS_CONVERGED */

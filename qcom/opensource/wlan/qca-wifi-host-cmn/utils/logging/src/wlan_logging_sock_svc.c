@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2014-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2023 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -44,7 +44,6 @@
 #include <wlan_connectivity_logging.h>
 #endif
 
-#include "qdf_ssr_driver_dump.h"
 #ifdef CNSS_GENL
 #ifdef CONFIG_CNSS_OUT_OF_TREE
 #include "cnss_nl.h"
@@ -63,11 +62,6 @@
 #include "wma.h"
 #include "pktlog_ac.h"
 #include <cdp_txrx_misc.h>
-#endif
-
-#ifdef WLAN_CHIPSET_STATS
-#include <wlan_cp_stats_chipset_stats.h>
-#include <wlan_cp_stats_ucfg_api.h>
 #endif
 
 /*
@@ -123,9 +117,6 @@
 #define HOST_LOG_PER_PKT_STATS           0x002
 #define HOST_LOG_FW_FLUSH_COMPLETE       0x003
 #define HOST_LOG_DRIVER_CONNECTIVITY_MSG 0x004
-#define HOST_LOG_CHIPSET_STATS           0x005
-#define FW_LOG_CHIPSET_STATS             0x006
-#define WLAN_LOGGING_BITS_MAX            7
 
 #define DIAG_TYPE_LOGS                 1
 #define PTT_MSG_DIAG_CMDS_TYPE    0x5050
@@ -208,12 +199,12 @@ struct wlan_logging {
 	/* current logbuf to which the log will be filled to */
 	struct log_msg *pcur_node;
 	/* Event flag used for wakeup and post indication*/
-	qdf_bitmap(event_flag, WLAN_LOGGING_BITS_MAX);
+	unsigned long eventFlag;
 	/* Indicates logger thread is activated */
 	bool is_active;
 	/* Flush completion check */
 	bool is_flush_complete;
-	/* parameters  for pkt stats */
+	/* paramaters  for pkt stats */
 	struct list_head pkt_stat_free_list;
 	struct list_head pkt_stat_filled_list;
 	struct pkt_stats_msg *pkt_stats_pcur_node;
@@ -224,12 +215,8 @@ struct wlan_logging {
 	bool is_flush_timer_initialized;
 	uint32_t flush_timer_period;
 	qdf_spinlock_t flush_timer_lock;
+
 	qdf_event_t flush_log_completion;
-	uint64_t wakup_ts;
-	uint64_t start_ts;
-	uint64_t reinitcompletion_ts;
-	uint64_t set_exit_ts;
-	uint64_t exit_ts;
 };
 
 /* This global variable is intentionally not marked static because it
@@ -260,23 +247,13 @@ static struct log_msg gplog_msg[MAX_LOGMSG_COUNT];
 
 static inline QDF_STATUS allocate_log_msg_buffer(void)
 {
-	qdf_minidump_log(&gwlan_logging, sizeof(gwlan_logging),
-			 "gwlan_logging");
 	qdf_minidump_log(gplog_msg, sizeof(gplog_msg), "wlan_logs");
-	qdf_ssr_driver_dump_register_region("gwlan_logging", &gwlan_logging,
-					    sizeof(gwlan_logging));
-	qdf_ssr_driver_dump_register_region("wlan_logs", gplog_msg,
-					    sizeof(gplog_msg));
 	return QDF_STATUS_SUCCESS;
 }
 
 static inline void free_log_msg_buffer(void)
 {
-	qdf_ssr_driver_dump_unregister_region("wlan_logs");
-	qdf_ssr_driver_dump_unregister_region("gwlan_logging");
 	qdf_minidump_remove(gplog_msg, sizeof(gplog_msg), "wlan_logs");
-	qdf_minidump_remove(&gwlan_logging, sizeof(gwlan_logging),
-			    "gwlan_logging");
 }
 #endif
 
@@ -374,11 +351,11 @@ static inline void
 log_to_console(QDF_TRACE_LEVEL level, const char *timestamp, const char *msg)
 {
 	if (qdf_detected_excessive_logging()) {
-		qdf_rl_print_suppressed_inc();
+		qdf_rl_print_supressed_inc();
 		return;
 	}
 
-	qdf_rl_print_suppressed_log();
+	qdf_rl_print_supressed_log();
 	pr_err("%s %s\n", timestamp, msg);
 }
 #else
@@ -482,8 +459,7 @@ int wlan_log_to_user(QDF_TRACE_LEVEL log_level, char *to_be_sent, int length)
 
 	/* Wakeup logger thread */
 	if (wake_up_thread) {
-		qdf_atomic_set_bit(HOST_LOG_DRIVER_MSG,
-				   gwlan_logging.event_flag);
+		set_bit(HOST_LOG_DRIVER_MSG, &gwlan_logging.eventFlag);
 		wake_up_interruptible(&gwlan_logging.wait_queue);
 	}
 
@@ -692,6 +668,7 @@ static int send_filled_buffers_to_user(void)
 	static int nlmsg_seq;
 	unsigned long flags;
 	static int rate_limit;
+	void *out;
 
 	while (!list_empty(&gwlan_logging.filled_list)
 	       && !gwlan_logging.exit) {
@@ -738,9 +715,12 @@ static int send_filled_buffers_to_user(void)
 
 		wnl = (tAniNlHdr *) nlh;
 		wnl->radio = plog_msg->radio;
-
-		/* Offset of data buffer from nlmsg_hdr + sizeof(int) radio */
-		memcpy(nlmsg_data(nlh) + sizeof(wnl->radio), plog_msg->logbuf,
+		/* kernel FORTIFY_SOURCE may warn when multiple struct
+		 * are copied using memcpy. So, to avoid, assign a
+		 * void pointer to the struct and copy using memcpy
+		 */
+		out = &wnl->wmsg;
+		memcpy(out, plog_msg->logbuf,
 		       plog_msg->filled_length + sizeof(tAniHdr));
 
 		spin_lock_irqsave(&gwlan_logging.spin_lock, flags);
@@ -857,28 +837,6 @@ wlan_logging_send_connectivity_event(void)
 }
 #endif
 
-#ifdef WLAN_CHIPSET_STATS
-static int wlan_logging_cstats_send_host_buf_to_usr(void)
-{
-	return ucfg_cp_stats_cstats_send_buffer_to_user(CSTATS_HOST_TYPE);
-}
-
-static int wlan_logging_cstats_send_fw_buf_to_usr(void)
-{
-	return ucfg_cp_stats_cstats_send_buffer_to_user(CSTATS_FW_TYPE);
-}
-#else
-static int wlan_logging_cstats_send_host_buf_to_usr(void)
-{
-	return 0;
-}
-
-static int wlan_logging_cstats_send_fw_buf_to_usr(void)
-{
-	return 0;
-}
-#endif
-
 /**
  * wlan_logging_thread() - The WLAN Logger thread
  * @Arg - pointer to the HDD context
@@ -891,23 +849,25 @@ static int wlan_logging_thread(void *Arg)
 	int ret = 0;
 	unsigned long flags;
 
-	gwlan_logging.start_ts = qdf_get_log_timestamp();
-
 	while (!gwlan_logging.exit) {
 		setup_flush_timer();
 		ret_wait_status =
 			wait_event_interruptible(gwlan_logging.wait_queue,
-				(!list_empty(&gwlan_logging.filled_list) ||
-				 qdf_atomic_test_bit(HOST_LOG_DRIVER_MSG,
-						gwlan_logging.event_flag) ||
-				 qdf_atomic_test_bit(HOST_LOG_PER_PKT_STATS,
-						gwlan_logging.event_flag) ||
-				 qdf_atomic_test_bit(HOST_LOG_FW_FLUSH_COMPLETE,
-						gwlan_logging.event_flag) ||
-				 qdf_atomic_test_bit(
-					HOST_LOG_DRIVER_CONNECTIVITY_MSG,
-					gwlan_logging.event_flag) ||
-				 gwlan_logging.exit));
+						 (!list_empty
+							  (&gwlan_logging.filled_list)
+						  || test_bit(
+						     HOST_LOG_DRIVER_MSG,
+						     &gwlan_logging.eventFlag)
+						  || test_bit(
+						     HOST_LOG_PER_PKT_STATS,
+						     &gwlan_logging.eventFlag)
+						  || test_bit(
+						     HOST_LOG_FW_FLUSH_COMPLETE,
+						     &gwlan_logging.eventFlag)
+						  || test_bit(
+						     HOST_LOG_DRIVER_CONNECTIVITY_MSG,
+						     &gwlan_logging.eventFlag)
+						  || gwlan_logging.exit));
 
 		if (ret_wait_status == -ERESTARTSYS) {
 			qdf_err("wait_event_interruptible returned -ERESTARTSYS");
@@ -918,8 +878,8 @@ static int wlan_logging_thread(void *Arg)
 			break;
 
 
-		if (qdf_atomic_test_and_clear_bit(HOST_LOG_DRIVER_MSG,
-						  gwlan_logging.event_flag)) {
+		if (test_and_clear_bit(HOST_LOG_DRIVER_MSG,
+					&gwlan_logging.eventFlag)) {
 			ret = send_filled_buffers_to_user();
 			if (-ENOMEM == ret)
 				msleep(200);
@@ -932,41 +892,15 @@ static int wlan_logging_thread(void *Arg)
 #endif
 		}
 
-		if (qdf_atomic_test_and_clear_bit(HOST_LOG_PER_PKT_STATS,
-						  gwlan_logging.event_flag)) {
+		if (test_and_clear_bit(HOST_LOG_PER_PKT_STATS,
+					&gwlan_logging.eventFlag)) {
 			ret = pktlog_send_per_pkt_stats_to_user();
 			if (-ENOMEM == ret)
 				msleep(200);
 		}
 
-		if (qdf_atomic_test_bit(HOST_LOG_CHIPSET_STATS,
-					gwlan_logging.event_flag) &&
-		    gwlan_logging.is_flush_complete) {
-			qdf_atomic_test_and_clear_bit(HOST_LOG_CHIPSET_STATS,
-						      gwlan_logging.event_flag);
-			ret = wlan_logging_cstats_send_host_buf_to_usr();
-			if (-ENOMEM == ret) {
-				QDF_TRACE_ERROR(QDF_MODULE_ID_QDF,
-						"No memory to flush stats");
-				msleep(200);
-			}
-		}
-
-		if (qdf_atomic_test_bit(FW_LOG_CHIPSET_STATS,
-					gwlan_logging.event_flag) &&
-		    gwlan_logging.is_flush_complete) {
-			qdf_atomic_test_and_clear_bit(FW_LOG_CHIPSET_STATS,
-						      gwlan_logging.event_flag);
-			ret = wlan_logging_cstats_send_fw_buf_to_usr();
-			if (-ENOMEM == ret) {
-				QDF_TRACE_ERROR(QDF_MODULE_ID_QDF,
-						"No memory to flush stats");
-				msleep(200);
-			}
-		}
-
-		if (qdf_atomic_test_and_clear_bit(HOST_LOG_FW_FLUSH_COMPLETE,
-						  gwlan_logging.event_flag)) {
+		if (test_and_clear_bit(HOST_LOG_FW_FLUSH_COMPLETE,
+					&gwlan_logging.eventFlag)) {
 			/* Flush bit could have been set while we were mid
 			 * way in the logging thread. So, need to check other
 			 * buffers like log messages, per packet stats again
@@ -987,12 +921,12 @@ static int wlan_logging_thread(void *Arg)
 				wlan_queue_logmsg_for_app();
 				spin_unlock_irqrestore(&gwlan_logging.spin_lock,
 					flags);
-				qdf_atomic_set_bit(HOST_LOG_DRIVER_MSG,
-						   gwlan_logging.event_flag);
-				qdf_atomic_set_bit(HOST_LOG_PER_PKT_STATS,
-						   gwlan_logging.event_flag);
-				qdf_atomic_set_bit(HOST_LOG_FW_FLUSH_COMPLETE,
-						   gwlan_logging.event_flag);
+				set_bit(HOST_LOG_DRIVER_MSG,
+						&gwlan_logging.eventFlag);
+				set_bit(HOST_LOG_PER_PKT_STATS,
+						&gwlan_logging.eventFlag);
+				set_bit(HOST_LOG_FW_FLUSH_COMPLETE,
+						&gwlan_logging.eventFlag);
 				wake_up_interruptible(
 						&gwlan_logging.wait_queue);
 			}
@@ -1000,11 +934,10 @@ static int wlan_logging_thread(void *Arg)
 
 		/* Dequeue the connectivity_log */
 		wlan_logging_send_connectivity_event();
-		qdf_atomic_clear_bit(HOST_LOG_DRIVER_CONNECTIVITY_MSG,
-				     gwlan_logging.event_flag);
+		clear_bit(HOST_LOG_DRIVER_CONNECTIVITY_MSG,
+			  &gwlan_logging.eventFlag);
 	}
 
-	gwlan_logging.exit_ts = qdf_get_log_timestamp();
 	kthread_complete_and_exit(&gwlan_logging.shutdown_comp, 0);
 
 	return 0;
@@ -1270,19 +1203,14 @@ int wlan_logging_sock_init_svc(void)
 		(gwlan_logging.pkt_stat_free_list.next);
 	list_del_init(gwlan_logging.pkt_stat_free_list.next);
 	spin_unlock_irqrestore(&gwlan_logging.pkt_stats_lock, irq_flag);
-	/* Pkt Stats initialization done */
+	/* Pkt Stats intialization done */
 
 	init_waitqueue_head(&gwlan_logging.wait_queue);
 	gwlan_logging.exit = false;
-	qdf_atomic_clear_bit(HOST_LOG_DRIVER_MSG, gwlan_logging.event_flag);
-	qdf_atomic_clear_bit(HOST_LOG_PER_PKT_STATS, gwlan_logging.event_flag);
-	qdf_atomic_clear_bit(HOST_LOG_FW_FLUSH_COMPLETE,
-			     gwlan_logging.event_flag);
-	qdf_atomic_clear_bit(HOST_LOG_DRIVER_CONNECTIVITY_MSG,
-			     gwlan_logging.event_flag);
-	qdf_atomic_clear_bit(HOST_LOG_CHIPSET_STATS, gwlan_logging.event_flag);
-	qdf_atomic_clear_bit(FW_LOG_CHIPSET_STATS, gwlan_logging.event_flag);
-
+	clear_bit(HOST_LOG_DRIVER_MSG, &gwlan_logging.eventFlag);
+	clear_bit(HOST_LOG_PER_PKT_STATS, &gwlan_logging.eventFlag);
+	clear_bit(HOST_LOG_FW_FLUSH_COMPLETE, &gwlan_logging.eventFlag);
+	clear_bit(HOST_LOG_DRIVER_CONNECTIVITY_MSG, &gwlan_logging.eventFlag);
 	init_completion(&gwlan_logging.shutdown_comp);
 	gwlan_logging.thread = kthread_create(wlan_logging_thread, NULL,
 					      "wlan_logging_thread");
@@ -1291,8 +1219,6 @@ int wlan_logging_sock_init_svc(void)
 		goto err3;
 	}
 	wake_up_process(gwlan_logging.thread);
-	gwlan_logging.wakup_ts = qdf_get_log_timestamp();
-
 	gwlan_logging.is_active = true;
 	gwlan_logging.is_flush_complete = false;
 
@@ -1335,26 +1261,17 @@ int wlan_logging_sock_deinit_svc(void)
 
 	qdf_event_destroy(&gwlan_logging.flush_log_completion);
 
-	gwlan_logging.reinitcompletion_ts = qdf_get_log_timestamp();
 	INIT_COMPLETION(gwlan_logging.shutdown_comp);
-	qdf_wmb();
 	gwlan_logging.exit = true;
-	qdf_wmb();
-	gwlan_logging.set_exit_ts = qdf_get_log_timestamp();
-
 	gwlan_logging.is_active = false;
 #if defined(FEATURE_FW_LOG_PARSING) || defined(FEATURE_WLAN_DIAG_SUPPORT)
 	cds_set_multicast_logging(0);
 #endif
 	gwlan_logging.is_flush_complete = false;
-	qdf_atomic_clear_bit(HOST_LOG_DRIVER_MSG, gwlan_logging.event_flag);
-	qdf_atomic_clear_bit(HOST_LOG_PER_PKT_STATS, gwlan_logging.event_flag);
-	qdf_atomic_clear_bit(HOST_LOG_FW_FLUSH_COMPLETE,
-			     gwlan_logging.event_flag);
-	qdf_atomic_clear_bit(HOST_LOG_DRIVER_CONNECTIVITY_MSG,
-		      gwlan_logging.event_flag);
-	qdf_atomic_clear_bit(HOST_LOG_CHIPSET_STATS, gwlan_logging.event_flag);
-	qdf_atomic_clear_bit(FW_LOG_CHIPSET_STATS, gwlan_logging.event_flag);
+	clear_bit(HOST_LOG_DRIVER_MSG, &gwlan_logging.eventFlag);
+	clear_bit(HOST_LOG_PER_PKT_STATS, &gwlan_logging.eventFlag);
+	clear_bit(HOST_LOG_FW_FLUSH_COMPLETE, &gwlan_logging.eventFlag);
+	clear_bit(HOST_LOG_DRIVER_CONNECTIVITY_MSG, &gwlan_logging.eventFlag);
 	wake_up_interruptible(&gwlan_logging.wait_queue);
 	wait_for_completion(&gwlan_logging.shutdown_comp);
 
@@ -1396,7 +1313,7 @@ void wlan_logging_set_per_pkt_stats(void)
 	if (gwlan_logging.is_active == false)
 		return;
 
-	qdf_atomic_set_bit(HOST_LOG_PER_PKT_STATS, gwlan_logging.event_flag);
+	set_bit(HOST_LOG_PER_PKT_STATS, &gwlan_logging.eventFlag);
 	wake_up_interruptible(&gwlan_logging.wait_queue);
 }
 
@@ -1405,8 +1322,7 @@ void wlan_logging_set_connectivity_log(void)
 	if (gwlan_logging.is_active == false)
 		return;
 
-	qdf_atomic_set_bit(HOST_LOG_DRIVER_CONNECTIVITY_MSG,
-			   gwlan_logging.event_flag);
+	set_bit(HOST_LOG_DRIVER_CONNECTIVITY_MSG, &gwlan_logging.eventFlag);
 	wake_up_interruptible(&gwlan_logging.wait_queue);
 }
 
@@ -1424,8 +1340,7 @@ void wlan_logging_set_fw_flush_complete(void)
 	if (!gwlan_logging.is_active)
 		return;
 
-	qdf_atomic_set_bit(HOST_LOG_FW_FLUSH_COMPLETE,
-			   gwlan_logging.event_flag);
+	set_bit(HOST_LOG_FW_FLUSH_COMPLETE, &gwlan_logging.eventFlag);
 	wake_up_interruptible(&gwlan_logging.wait_queue);
 }
 
@@ -1446,7 +1361,7 @@ void wlan_flush_host_logs_for_fatal(void)
 	spin_lock_irqsave(&gwlan_logging.spin_lock, flags);
 	wlan_queue_logmsg_for_app();
 	spin_unlock_irqrestore(&gwlan_logging.spin_lock, flags);
-	qdf_atomic_set_bit(HOST_LOG_DRIVER_MSG, gwlan_logging.event_flag);
+	set_bit(HOST_LOG_DRIVER_MSG, &gwlan_logging.eventFlag);
 	wake_up_interruptible(&gwlan_logging.wait_queue);
 }
 
@@ -1459,7 +1374,7 @@ static uint8_t grx_count;
  * wlan_get_pkt_stats_free_node() - Get the free node for pkt stats
  *
  * This function is used to get the free node for pkt stats from
- * free list/filled list
+ * free list/filles list
  *
  * Return: int
  *
@@ -1576,8 +1491,7 @@ void wlan_pkt_stats_to_logger_thread(void *pl_hdr, void *pkt_dump, void *data)
 
 	/* Wakeup logger thread */
 	if (true == wake_up_thread) {
-		qdf_atomic_set_bit(HOST_LOG_PER_PKT_STATS,
-				   gwlan_logging.event_flag);
+		set_bit(HOST_LOG_PER_PKT_STATS, &gwlan_logging.eventFlag);
 		wake_up_interruptible(&gwlan_logging.wait_queue);
 	}
 }
@@ -1867,11 +1781,4 @@ void wlan_register_txrx_packetdump(uint8_t pdev_id)
 	csr_packetdump_timer_start();
 }
 #endif /* CONNECTIVITY_PKTLOG */
-#ifdef WLAN_CHIPSET_STATS
-void wlan_set_chipset_stats_bit(void)
-{
-	qdf_atomic_set_bit(HOST_LOG_CHIPSET_STATS, gwlan_logging.event_flag);
-	qdf_atomic_set_bit(FW_LOG_CHIPSET_STATS, gwlan_logging.event_flag);
-}
-#endif /* WLAN_CHIPSET_STATS */
 #endif /* WLAN_LOGGING_SOCK_SVC_ENABLE */

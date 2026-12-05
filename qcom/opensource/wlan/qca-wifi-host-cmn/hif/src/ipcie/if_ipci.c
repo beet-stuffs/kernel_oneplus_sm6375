@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2013-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -44,15 +44,31 @@
 
 #include "ipci_api.h"
 
+#ifdef FEATURE_RUNTIME_PM
+inline struct hif_runtime_pm_ctx *hif_ipci_get_rpm_ctx(struct hif_softc *scn)
+{
+	struct hif_ipci_softc *sc = HIF_GET_IPCI_SOFTC(scn);
+
+	return &sc->rpm_ctx;
+}
+
+inline struct device *hif_ipci_get_dev(struct hif_softc *scn)
+{
+	struct hif_ipci_softc *sc = HIF_GET_IPCI_SOFTC(scn);
+
+	return sc->dev;
+}
+#endif
+
 void hif_ipci_enable_power_management(struct hif_softc *hif_sc,
 				      bool is_packet_log_enabled)
 {
-	hif_rtpm_start(hif_sc);
+	hif_pm_runtime_start(hif_sc);
 }
 
 void hif_ipci_disable_power_management(struct hif_softc *hif_ctx)
 {
-	hif_rtpm_stop(hif_ctx);
+	hif_pm_runtime_stop(hif_ctx);
 }
 
 void hif_ipci_display_stats(struct hif_softc *hif_ctx)
@@ -76,7 +92,7 @@ QDF_STATUS hif_ipci_open(struct hif_softc *hif_ctx, enum qdf_bus_type bus_type)
 	struct hif_ipci_softc *sc = HIF_GET_IPCI_SOFTC(hif_ctx);
 
 	hif_ctx->bus_type = bus_type;
-	hif_rtpm_open(hif_ctx);
+	hif_pm_runtime_open(hif_ctx);
 
 	qdf_spinlock_create(&sc->irq_lock);
 
@@ -146,7 +162,7 @@ disable_wlan:
 
 void hif_ipci_close(struct hif_softc *hif_sc)
 {
-	hif_rtpm_close(hif_sc);
+	hif_pm_runtime_close(hif_sc);
 	hif_ce_close(hif_sc);
 }
 
@@ -353,11 +369,11 @@ int hif_ipci_bus_suspend_noirq(struct hif_softc *scn)
 	 * have scheduled CE2 tasklet, so suspend activity can
 	 * be aborted.
 	 * Similar scenario for runtime suspend case, would be
-	 * handled by hif_rtpm_check_and_request_resume
+	 * handled by hif_pm_runtime_check_and_request_resume
 	 * in hif_ce_interrupt_handler.
 	 *
 	 */
-	if (!hif_rtpm_get_monitor_wake_intr() &&
+	if (!hif_pm_runtime_get_monitor_wake_intr(GET_HIF_OPAQUE_HDL(scn)) &&
 	    hif_get_num_active_tasklets(scn)) {
 		hif_err("Tasklets are pending, abort sys suspend_noirq");
 		return -EBUSY;
@@ -408,7 +424,8 @@ static irqreturn_t hif_ce_interrupt_handler(int irq, void *context)
 {
 	struct ce_tasklet_entry *tasklet_entry = context;
 
-	hif_rtpm_check_and_request_resume(false);
+	hif_pm_runtime_check_and_request_resume(
+			GET_HIF_OPAQUE_HDL(tasklet_entry->hif_ce_state));
 	return ce_dispatch_interrupt(tasklet_entry->ce_id, tasklet_entry);
 }
 
@@ -557,17 +574,16 @@ void hif_ipci_irq_set_affinity_hint(struct hif_exec_context *hif_ext_group,
 	int i, ret;
 	unsigned int cpus;
 	bool mask_set = false;
-	int package_id;
-	int cpu_cluster = perf ? hif_get_perf_cluster_bitmap() :
-				 BIT(CPU_CLUSTER_TYPE_LITTLE);
+	int cpu_cluster = perf ? CPU_CLUSTER_TYPE_PERF :
+						CPU_CLUSTER_TYPE_LITTLE;
 
 	for (i = 0; i < hif_ext_group->numirq; i++)
 		qdf_cpumask_clear(&hif_ext_group->new_cpu_mask[i]);
 
 	for (i = 0; i < hif_ext_group->numirq; i++) {
 		qdf_for_each_online_cpu(cpus) {
-			package_id = qdf_topology_physical_package_id(cpus);
-			if (package_id >= 0 && BIT(package_id) & cpu_cluster) {
+			if (qdf_topology_physical_package_id(cpus) ==
+			    cpu_cluster) {
 				qdf_cpumask_set_cpu(cpus,
 						    &hif_ext_group->
 						    new_cpu_mask[i]);
@@ -575,12 +591,16 @@ void hif_ipci_irq_set_affinity_hint(struct hif_exec_context *hif_ext_group,
 			}
 		}
 	}
-	for (i = 0; i < hif_ext_group->numirq && i < HIF_MAX_GRP_IRQ; i++) {
+	for (i = 0; i < hif_ext_group->numirq; i++) {
 		if (mask_set) {
-			ret = hif_affinity_mgr_set_qrg_irq_affinity((struct hif_softc *)hif_ext_group->hif,
-								    hif_ext_group->os_irq[i],
-								    hif_ext_group->grp_id, i,
-								    &hif_ext_group->new_cpu_mask[i]);
+			qdf_dev_modify_irq_status(hif_ext_group->os_irq[i],
+						  IRQ_NO_BALANCING, 0);
+			ret = qdf_dev_set_irq_affinity(hif_ext_group->os_irq[i],
+						       (struct qdf_cpu_mask *)
+						       &hif_ext_group->
+						       new_cpu_mask[i]);
+			qdf_dev_modify_irq_status(hif_ext_group->os_irq[i],
+						  0, IRQ_NO_BALANCING);
 			if (ret)
 				qdf_debug("Set affinity %*pbl fails for IRQ %d ",
 					  qdf_cpumask_pr_args(&hif_ext_group->
@@ -620,16 +640,14 @@ static void hif_ipci_ce_irq_set_affinity_hint(struct hif_softc *scn)
 	struct hif_ipci_softc *ipci_sc = HIF_GET_IPCI_SOFTC(scn);
 	struct CE_attr *host_ce_conf;
 	int ce_id;
-	qdf_cpu_mask ce_cpu_mask, updated_mask;
-	int perf_cpu_cluster = hif_get_perf_cluster_bitmap();
-	int package_id;
+	qdf_cpu_mask ce_cpu_mask;
 
 	host_ce_conf = ce_sc->host_ce_config;
 	qdf_cpumask_clear(&ce_cpu_mask);
 
 	qdf_for_each_online_cpu(cpus) {
-		package_id = qdf_topology_physical_package_id(cpus);
-		if (package_id >= 0 && BIT(package_id) & perf_cpu_cluster) {
+		if (qdf_topology_physical_package_id(cpus) ==
+			CPU_CLUSTER_TYPE_PERF) {
 			qdf_cpumask_set_cpu(cpus,
 					    &ce_cpu_mask);
 		}
@@ -639,17 +657,18 @@ static void hif_ipci_ce_irq_set_affinity_hint(struct hif_softc *scn)
 		return;
 	}
 	for (ce_id = 0; ce_id < scn->ce_count; ce_id++) {
-		/* skip affine to perf if the ce is used for datapath */
-		if ((host_ce_conf[ce_id].flags & CE_ATTR_DISABLE_INTR) ||
-		    hif_is_datapath_ce(scn->ce_id_to_state[ce_id]))
+		if (host_ce_conf[ce_id].flags & CE_ATTR_DISABLE_INTR)
 			continue;
-		qdf_cpumask_copy(&updated_mask, &ce_cpu_mask);
-		ret = hif_affinity_mgr_set_ce_irq_affinity(scn, ipci_sc->ce_msi_irq_num[ce_id],
-							   ce_id,
-							   &updated_mask);
 		qdf_cpumask_clear(&ipci_sc->ce_irq_cpu_mask[ce_id]);
 		qdf_cpumask_copy(&ipci_sc->ce_irq_cpu_mask[ce_id],
-				 &updated_mask);
+				 &ce_cpu_mask);
+		qdf_dev_modify_irq_status(ipci_sc->ce_msi_irq_num[ce_id],
+					  IRQ_NO_BALANCING, 0);
+		ret = qdf_dev_set_irq_affinity(
+		       ipci_sc->ce_msi_irq_num[ce_id],
+		       (struct qdf_cpu_mask *)&ipci_sc->ce_irq_cpu_mask[ce_id]);
+		qdf_dev_modify_irq_status(ipci_sc->ce_msi_irq_num[ce_id],
+					  0, IRQ_NO_BALANCING);
 		if (ret)
 			hif_err_rl("Set affinity %*pbl fails for CE IRQ %d",
 				   qdf_cpumask_pr_args(
@@ -685,10 +704,14 @@ void hif_ipci_config_irq_clear_cpu_affinity(struct hif_softc *scn,
 			qdf_cpumask_setall(&hif_ext_group->new_cpu_mask[i]);
 			qdf_cpumask_clear_cpu(cpu,
 					      &hif_ext_group->new_cpu_mask[i]);
-			ret = hif_affinity_mgr_set_qrg_irq_affinity((struct hif_softc *)hif_ext_group->hif,
-								    hif_ext_group->os_irq[i],
-								    hif_ext_group->grp_id, i,
-								    &hif_ext_group->new_cpu_mask[i]);
+			qdf_dev_modify_irq_status(hif_ext_group->os_irq[i],
+						  IRQ_NO_BALANCING, 0);
+			ret = qdf_dev_set_irq_affinity(hif_ext_group->os_irq[i],
+						       (struct qdf_cpu_mask *)
+						       &hif_ext_group->
+						       new_cpu_mask[i]);
+			qdf_dev_modify_irq_status(hif_ext_group->os_irq[i],
+						  0, IRQ_NO_BALANCING);
 			if (ret)
 				hif_err("Set affinity %*pbl fails for IRQ %d ",
 					qdf_cpumask_pr_args(&hif_ext_group->
@@ -966,8 +989,7 @@ void hif_print_ipci_stats(struct hif_ipci_softc *ipci_handle)
 }
 #endif /* FORCE_WAKE */
 
-#if defined(FEATURE_HAL_DELAYED_REG_WRITE) || \
-	defined(FEATURE_HIF_DELAYED_REG_WRITE)
+#ifdef FEATURE_HAL_DELAYED_REG_WRITE
 int hif_prevent_link_low_power_states(struct hif_opaque_softc *hif)
 {
 	struct hif_softc *scn = HIF_GET_SOFTC(hif);
@@ -978,7 +1000,10 @@ int hif_prevent_link_low_power_states(struct hif_opaque_softc *hif)
 	if (pld_is_pci_ep_awake(scn->qdf_dev->dev) == -ENOTSUPP)
 		return 0;
 
-	if (hif_is_ep_vote_access_disabled(scn)) {
+	if ((qdf_atomic_read(&scn->dp_ep_vote_access) ==
+	     HIF_EP_VOTE_ACCESS_DISABLE) &&
+	    (qdf_atomic_read(&scn->ep_vote_access) ==
+	    HIF_EP_VOTE_ACCESS_DISABLE)) {
 		hif_info_high("EP access disabled in flight skip vote");
 		return 0;
 	}
@@ -1044,7 +1069,6 @@ void hif_allow_link_low_power_states(struct hif_opaque_softc *hif)
 }
 #endif
 
-#ifndef QCA_WIFI_WCN6450
 int hif_ipci_enable_grp_irqs(struct hif_softc *scn)
 {
 	struct hif_ipci_softc *ipci_scn = HIF_GET_IPCI_SOFTC(scn);
@@ -1078,4 +1102,3 @@ int hif_ipci_disable_grp_irqs(struct hif_softc *scn)
 
 	return status;
 }
-#endif

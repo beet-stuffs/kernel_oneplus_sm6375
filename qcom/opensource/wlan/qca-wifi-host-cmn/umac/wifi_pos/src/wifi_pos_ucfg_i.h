@@ -1,6 +1,5 @@
 /*
- * Copyright (c) 2017, 2019-2020 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2017, 2020 The Linux Foundation. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -18,25 +17,31 @@
  */
 
 /**
- * DOC: target_if_wifi_pos_tx_ops.h
- * This file declares the functions pertinent to wifi positioning component's
- * target if layer.
+ * DOC: wifi_pos_ucfg_i.h
+ * This file prototyps the important functions pertinent to wifi positioning
+ * component.
  */
-#ifndef _WIFI_POS_TGT_IF_TX_OPS_H_
-#define _WIFI_POS_TGT_IF_TX_OPS_H_
+
+#ifndef _WIFI_POS_UCFG_H_
+#define _WIFI_POS_UCFG_H_
 
 #include "qdf_types.h"
 #include "qdf_status.h"
-#include "wlan_cmn.h"
-#include "target_if_wifi_pos_rx_ops.h"
 
-#ifdef WIFI_POS_CONVERGED
+struct wlan_objmgr_psoc;
+struct wifi_pos_req_msg;
+
 /**
- * target_if_wifi_pos_register_tx_ops: function to register with lmac tx ops
- * @tx_ops: lmac tx ops struct object
+ * ucfg_wifi_pos_process_req: ucfg API to be called from HDD/OS_IF to process a
+ * wifi_pos request from userspace
+ * @psoc: pointer to psoc object
+ * @req: wifi_pos request msg
+ * @send_rsp_cb: callback pointer required to send msg to userspace
  *
- * Return: none
+ * Return: status of operation
  */
-void target_if_wifi_pos_register_tx_ops(struct wlan_lmac_if_tx_ops *tx_ops);
-#endif
-#endif /* _WIFI_POS_TGT_IF_TX_OPS_H_ */
+QDF_STATUS ucfg_wifi_pos_process_req(struct wlan_objmgr_psoc *psoc,
+				     struct wifi_pos_req_msg *req,
+				     wifi_pos_send_rsp_handler send_rsp_cb);
+
+#endif /* _WIFI_POS_UCFG_H_ */
