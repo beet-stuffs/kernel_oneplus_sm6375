@@ -27,6 +27,11 @@
 #include <linux/slab.h>
 #include <linux/bootmarker_kernel.h>
 
+#ifdef OPLUS_FEATURE_CHG_BASIC
+#include <soc/oplus/system/boot_mode.h>
+#include <linux/pm_qos.h>
+#endif /* OPLUS_FEATURE_CHG_BASIC */
+
 #define SE_GENI_TEST_BUS_CTRL	0x44
 #define SE_NUM_FOR_TEST_BUS	5
 
@@ -242,6 +247,17 @@ struct geni_i2c_dev {
 	bool skip_bw_vote; /* Used for PMIC over i2c use case to skip the BW vote */
 	atomic_t is_xfer_in_progress; /* Used to maintain xfer inprogress status */
 	bool bus_recovery_enable; /* To be enabled by client if needed */
+#ifdef OPLUS_FEATURE_CHG_BASIC
+	struct pinctrl *geni_pinctrl;
+	struct pinctrl_state *geni_gpio_active;
+	struct pinctrl_state *geni_gpio_pulldown;
+	struct pinctrl_state *geni_gpio_pullup;
+	struct delayed_work i2c_gpio_reset_work;
+	struct pm_qos_request i2c_qos_request;
+	bool i2c_reset_processing;
+	int err_count_for_reset;
+	bool request_cpu_qos;
+#endif
 	bool i2c_test_dev; /* Set this DT flag to enable test bus dump for an SE */
 	bool is_deep_sleep; /* For deep sleep restore the config similar to the probe. */
 	struct geni_i2c_ssr i2c_ssr;
@@ -2372,6 +2388,156 @@ geni_i2c_gsi_xfer_out:
 	return ret;
 }
 
+#ifdef OPLUS_FEATURE_CHG_BASIC
+#define MAX_RESET_COUNT			10
+#define MIN_RESET_COUNT 		2
+#define FG_DEVICE_ADDR			0x55
+#define PINCTRL_PULLDOWN	"pulldown"
+#define PINCTRL_PULLUP		"pullup"
+#define PINCTRL_DEFAULT		"default"
+
+static int (*poplus_vooc_get_fastchg_started)(void);
+static int (*poplus_vooc_get_fastchg_ing)(void);
+
+void oplus_vooc_get_fastchg_started_pfunc(int (*pfunc)(void))
+{
+	poplus_vooc_get_fastchg_started = pfunc;
+}
+EXPORT_SYMBOL(oplus_vooc_get_fastchg_started_pfunc);
+
+void oplus_vooc_get_fastchg_ing_pfunc(int (*pfunc)(void))
+{
+	poplus_vooc_get_fastchg_ing = pfunc;
+}
+EXPORT_SYMBOL(oplus_vooc_get_fastchg_ing_pfunc);
+
+static bool oplus_vooc_get_fastchg_started(void)
+{
+	int ret = 0;
+
+	if (poplus_vooc_get_fastchg_started == NULL) {
+		ret = 0;
+	} else {
+		ret = poplus_vooc_get_fastchg_started();
+	}
+
+	return !!ret;
+}
+
+static bool oplus_vooc_get_fastchg_ing(void)
+{
+	int ret = 0;
+
+	if (poplus_vooc_get_fastchg_ing == NULL) {
+		ret = 0;
+	} else {
+		ret = poplus_vooc_get_fastchg_ing();
+	}
+
+	return !!ret;
+}
+
+#define I2C_RST_DELAY_CNT	250
+static void oplus_i2c_gpio_reset_work(struct work_struct *work)
+{
+	int ret = 0;
+	int i = 0;
+	int boot_mode = get_boot_mode();
+	struct delayed_work *dwork = to_delayed_work(work);
+	struct geni_i2c_dev *gi2c = container_of(dwork,
+						struct geni_i2c_dev, i2c_gpio_reset_work);
+
+	if (gi2c == NULL) {
+		pr_err("%s, gi2c null!!", __func__);
+		goto err;
+	}
+
+	dev_err(gi2c->dev, "%s: start, return\n", __func__);
+
+	if ((boot_mode != MSM_BOOT_MODE__NORMAL) &&
+	    (boot_mode != MSM_BOOT_MODE__RECOVERY) &&
+	    (boot_mode != MSM_BOOT_MODE__SILENCE) &&
+	    (boot_mode != MSM_BOOT_MODE__SAU) &&
+	    (boot_mode != MSM_BOOT_MODE__CHARGE)) {
+		dev_err(gi2c->dev, "%s: get_boot_mode[%d], return\n",
+			__func__, boot_mode);
+		goto err;
+	}
+
+	if (!IS_ERR_OR_NULL(gi2c->geni_gpio_pulldown)) {
+		dev_err(gi2c->dev, "%s: set geni_gpio_pulldown\n", __func__);
+		ret = pinctrl_select_state(gi2c->geni_pinctrl, gi2c->geni_gpio_pulldown);
+		if (ret) {
+			dev_err(gi2c->dev, "%s: error pinctrl_select_state pulldown, ret:%d\n",
+				__func__, ret);
+			goto err;
+		}
+	} else {
+		goto err;
+	}
+
+	for (i = 0; i < I2C_RST_DELAY_CNT; i++) {
+		usleep_range(10000, 11000);
+		if (oplus_vooc_get_fastchg_started() == true &&
+		    oplus_vooc_get_fastchg_ing() == false) {
+			dev_err(gi2c->dev, "%s: vooc ready to start, don't pull down i2c, i:%d\n",
+				__func__, i);
+			break;
+		}
+	}
+
+	if (!IS_ERR_OR_NULL(gi2c->geni_gpio_pullup)) {
+		dev_err(gi2c->dev, "%s: set geni_gpio_pullup\n", __func__);
+		ret = pinctrl_select_state(gi2c->geni_pinctrl, gi2c->geni_gpio_pullup);
+		if (ret) {
+			dev_err(gi2c->dev, "%s:error pinctrl_select_state pullup, ret:%d\n",
+				__func__, ret);
+		}
+	}
+	if (!IS_ERR_OR_NULL(gi2c->geni_gpio_active)) {
+		dev_err(gi2c->dev, "%s: set geni_gpio_active\n", __func__);
+		ret = pinctrl_select_state(gi2c->geni_pinctrl, gi2c->geni_gpio_active);
+		if (ret) {
+			dev_err(gi2c->dev, "%s:error pinctrl_select_state active, ret:%d\n",
+				__func__, ret);
+			goto err;
+		}
+	} else {
+		goto err;
+	}
+
+	dev_err(gi2c->dev, "%s: gpio reset successful id:%d\n", __func__, gi2c->adap.nr);
+	gi2c->i2c_reset_processing = false;
+	return;
+
+err:
+	gi2c->i2c_reset_processing = false;
+}
+
+static bool fg_need_i2c_reset(struct geni_i2c_dev *gi2c)
+{
+	bool ret = false;
+
+	if (!gi2c->i2c_reset_processing) {
+		if (gi2c->err_count_for_reset > MIN_RESET_COUNT &&
+		    gi2c->err_count_for_reset < MAX_RESET_COUNT) {
+			gi2c->i2c_reset_processing = true;
+			schedule_delayed_work(&gi2c->i2c_gpio_reset_work, 0);
+			ret = true;
+		} else {
+			dev_err(gi2c->dev, "err_count(%d) >= %d or <= 2, so not reset\n",
+				gi2c->err_count_for_reset, MAX_RESET_COUNT);
+		}
+
+		if (gi2c->err_count_for_reset < MAX_RESET_COUNT)
+			gi2c->err_count_for_reset++;
+	}
+
+	return ret;
+}
+
+#endif /* OPLUS_FEATURE_CHG_BASIC */
+
 /**
  * geni_i2c_execute_xfer() - Performs non GSI mode data transfer
  * @adap: Master controller handle
@@ -2592,6 +2758,16 @@ static int geni_i2c_execute_xfer(struct geni_i2c_dev *gi2c,
 			i2c_put_dma_safe_msg_buf(dma_buf, &msgs[i], !gi2c->err);
 		}
 		ret = gi2c->err;
+#ifdef OPLUS_FEATURE_CHG_BASIC
+		if (msgs[i].addr == FG_DEVICE_ADDR) {
+			if (gi2c->err) {
+				fg_need_i2c_reset(gi2c);
+			} else {
+				gi2c->err_count_for_reset = 0;
+			}
+		}
+#endif /* OPLUS_FEATURE_CHG_BASIC */
+
 		if (gi2c->err) {
 			I2C_LOG_ERR(gi2c->ipcl, false, gi2c->dev,
 				    "i2c error :%d\n", gi2c->err);
@@ -2688,6 +2864,14 @@ static int geni_i2c_xfer(struct i2c_adapter *adap, struct i2c_msg msgs[],
 		return -EACCES;
 	}
 
+#ifdef OPLUS_FEATURE_CHG_BASIC
+	if (gi2c->i2c_reset_processing) {
+		I2C_LOG_ERR(gi2c->ipcl, true, gi2c->dev,
+			"IO lines in bad state, reset processing need return\n");
+		return -ENXIO;
+	}
+#endif /* OPLUS_FEATURE_CHG_BASIC */
+
 	/* Do Not vote if is_le_vm: LA votes and pm_ctrl_client: client votes */
 	if (!gi2c->is_le_vm && !gi2c->pm_ctrl_client) {
 		ret = pm_runtime_get_sync(gi2c->dev);
@@ -2725,12 +2909,21 @@ static int geni_i2c_xfer(struct i2c_adapter *adap, struct i2c_msg msgs[],
 			return ret; //Don't perform xfer is cancel failed
 		}
 	}
-
+#ifdef OPLUS_FEATURE_CHG_BASIC
+	if (gi2c->request_cpu_qos)
+		cpu_latency_qos_update_request(&gi2c->i2c_qos_request, 150);
+#endif
 	geni_ios = geni_read_reg(gi2c->base, SE_GENI_IOS);
 	if (!gi2c->is_shared && !IS_I2C_BUS_IDLE(geni_ios)) {
 		I2C_LOG_ERR(gi2c->ipcl, false, gi2c->dev,
 			    "IO lines in bad state, Power the slave: geni_ios:%d\n",
 			    geni_ios);
+#ifdef OPLUS_FEATURE_CHG_BASIC
+		for (i = 0; i < num; i++) {
+			if (msgs[i].addr == FG_DEVICE_ADDR)
+				fg_need_i2c_reset(gi2c);
+		}
+#endif /* OPLUS_FEATURE_CHG_BASIC */
 		if (gi2c->se_mode == FIFO_SE_DMA) {
 			/* Initiate bus recovery only in Non-GSI mode  */
 			ret = i2c_initiate_bus_recovery(gi2c);
@@ -2748,6 +2941,11 @@ static int geni_i2c_xfer(struct i2c_adapter *adap, struct i2c_msg msgs[],
 			}
 			mutex_unlock(&gi2c->i2c_ssr.ssr_lock);
 			atomic_set(&gi2c->is_xfer_in_progress, 0);
+#ifdef OPLUS_FEATURE_CHG_BASIC
+			if (gi2c->request_cpu_qos)
+				cpu_latency_qos_update_request(&gi2c->i2c_qos_request,
+							       PM_QOS_DEFAULT_VALUE);
+#endif
 			return ret;
 		}
 	}
@@ -2767,6 +2965,10 @@ static int geni_i2c_xfer(struct i2c_adapter *adap, struct i2c_msg msgs[],
 			I2C_LOG_ERR(gi2c->ipcl, true, gi2c->dev,
 				"%s I2C prepare failed: %d\n", __func__, ret);
 			atomic_set(&gi2c->is_xfer_in_progress, 0);
+#ifdef OPLUS_FEATURE_CHG_BASIC
+			if (gi2c->request_cpu_qos)
+				cpu_latency_qos_update_request(&gi2c->i2c_qos_request, PM_QOS_DEFAULT_VALUE);
+#endif
 			return ret;
 		}
 
@@ -2775,6 +2977,10 @@ static int geni_i2c_xfer(struct i2c_adapter *adap, struct i2c_msg msgs[],
 			I2C_LOG_ERR(gi2c->ipcl, true, gi2c->dev,
 				"%s lock failed: %d\n", __func__, ret);
 			atomic_set(&gi2c->is_xfer_in_progress, 0);
+#ifdef OPLUS_FEATURE_CHG_BASIC
+			if (gi2c->request_cpu_qos)
+				cpu_latency_qos_update_request(&gi2c->i2c_qos_request, PM_QOS_DEFAULT_VALUE);
+#endif
 			return ret;
 		}
 		I2C_LOG_DBG(gi2c->ipcl, false, gi2c->dev,
@@ -2836,6 +3042,10 @@ geni_i2c_txn_ret:
 			"i2c txn ret:%d freq=%dHz\n", ret, gi2c->clk_freq_out);
 	geni_capture_stop_time(&gi2c->i2c_rsc, gi2c->ipc_log_kpi, __func__,
 			       gi2c->i2c_kpi, start_time, 0, gi2c->clk_freq_out);
+#ifdef OPLUS_FEATURE_CHG_BASIC
+	if (gi2c->request_cpu_qos)
+		cpu_latency_qos_update_request(&gi2c->i2c_qos_request, PM_QOS_DEFAULT_VALUE);
+#endif
 	return ret;
 }
 
@@ -2990,6 +3200,9 @@ static int geni_i2c_probe(struct platform_device *pdev)
 	char boot_marker[BOOT_MARKER_SIZE];
 	#endif
 
+#ifdef OPLUS_FEATURE_CHG_BASIC
+	u32 i2c_audo_suspend_delay;
+#endif
 	gi2c = devm_kzalloc(&pdev->dev, sizeof(*gi2c), GFP_KERNEL);
 	if (!gi2c)
 		return -ENOMEM;
@@ -3070,6 +3283,10 @@ static int geni_i2c_probe(struct platform_device *pdev)
 	}
 	mutex_init(&gi2c->i2c_ssr.ssr_lock);
 
+#ifdef OPLUS_FEATURE_CHG_BASIC
+	if (of_property_read_bool(pdev->dev.of_node, "qcom,request-cpu-qos"))
+		gi2c->request_cpu_qos = true;
+#endif
 	/*
 	 * For LE, clocks, gpio and icb voting will be provided by
 	 * LA. The I2C operates in GSI mode only for LE usecase,
@@ -3127,7 +3344,22 @@ static int geni_i2c_probe(struct platform_device *pdev)
 	pm_runtime_set_suspended(gi2c->dev);
 	/* for levm skip auto suspend timer */
 	if (!gi2c->is_le_vm) {
+/* Function: Modify the I2C sleep time of Qualcomm CP communication,Solve the problem of intermittent
+ * or slow charging caused by I2C sleep.
+ * Parameters: Which I2C sleep time needs to be modified and oplus needs to be configured, i2c-auto-suspend-delay-ms in dtsi.
+ * configuration:According to the platform configuration time, 3s is recommended.
+ */
+#ifdef OPLUS_FEATURE_CHG_BASIC
+		ret = of_property_read_u32(pdev->dev.of_node, "oplus,i2c-auto-suspend-delay-ms", &i2c_audo_suspend_delay);
+		if (ret == 0) {
+			pm_runtime_set_autosuspend_delay(gi2c->dev, i2c_audo_suspend_delay);
+			dev_info(&pdev->dev, "i2c_audo_suspend_delay %d ms\n", i2c_audo_suspend_delay);
+		} else {
+			pm_runtime_set_autosuspend_delay(gi2c->dev, I2C_AUTO_SUSPEND_DELAY);
+		}
+#else
 		pm_runtime_set_autosuspend_delay(gi2c->dev, I2C_AUTO_SUSPEND_DELAY);
+#endif
 		pm_runtime_use_autosuspend(gi2c->dev);
 	}
 	pm_runtime_enable(gi2c->dev);
@@ -3139,6 +3371,37 @@ static int geni_i2c_probe(struct platform_device *pdev)
 
 	device_create_file(gi2c->dev, &dev_attr_capture_kpi);
 	atomic_set(&gi2c->is_xfer_in_progress, 0);
+#ifdef OPLUS_FEATURE_CHG_BASIC
+	if (gi2c->request_cpu_qos)
+		cpu_latency_qos_add_request(&gi2c->i2c_qos_request, PM_QOS_DEFAULT_VALUE);
+
+	gi2c->geni_pinctrl = devm_pinctrl_get(&pdev->dev);
+	if (IS_ERR_OR_NULL(gi2c->geni_pinctrl)) {
+		dev_err(&pdev->dev, "No pinctrl config specified\n");
+	} else {
+		gi2c->geni_gpio_active =
+			pinctrl_lookup_state(gi2c->geni_pinctrl, PINCTRL_DEFAULT);
+		if (IS_ERR_OR_NULL(gi2c->geni_gpio_active)) {
+			dev_err(&pdev->dev, "No default config specified\n");
+		}
+
+		gi2c->geni_gpio_pulldown =
+			pinctrl_lookup_state(gi2c->geni_pinctrl, PINCTRL_PULLDOWN);
+		if (IS_ERR_OR_NULL(gi2c->geni_gpio_pulldown)) {
+			dev_err(&pdev->dev, "No pulldown config specified\n");
+		}
+
+		gi2c->geni_gpio_pullup =
+			pinctrl_lookup_state(gi2c->geni_pinctrl, PINCTRL_PULLUP);
+		if (IS_ERR_OR_NULL(gi2c->geni_gpio_pullup)) {
+			dev_err(&pdev->dev, "No pullup config specified\n");
+		}
+	}
+
+	INIT_DELAYED_WORK(&gi2c->i2c_gpio_reset_work, oplus_i2c_gpio_reset_work);
+	gi2c->i2c_reset_processing = false;
+	gi2c->err_count_for_reset = 0;
+#endif
 	if (gi2c->i2c_test_dev) {
 		/* configure Test bus to dump test bus later, only once */
 		test_bus_enable_per_qupv3(gi2c->wrapper_dev, gi2c->ipcl);
