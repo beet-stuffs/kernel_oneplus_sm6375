@@ -92,7 +92,10 @@
 	} while (0)
 
 static DEFINE_MUTEX(msm_release_lock);
-
+/* #ifdefine OPLUS_FEATURE_DISPLAY */
+extern int lcd_bias_init(void);
+extern void lcd_bias_exit(void);
+/* #endif */
 static void msm_fb_output_poll_changed(struct drm_device *dev)
 {
 	struct msm_drm_private *priv = NULL;
@@ -916,6 +919,10 @@ static int msm_drm_component_init(struct device *dev)
 
 	mutex_init(&priv->vm_client_lock);
 	mutex_init(&priv->fence_error_client_lock);
+
+#ifdef OPLUS_FEATURE_DISPLAY
+	mutex_init(&priv->dspp_lock);
+#endif /* OPLUS_FEATURE_DISPLAY */
 
 	/* Bind all our sub-components: */
 	ret = msm_component_bind_all(dev, ddev);
@@ -2421,6 +2428,9 @@ static int __init msm_drm_register(void)
 	msm_dsi_register();
 	msm_edp_register();
 	msm_hdmi_register();
+/* #ifdefine OPLUS_FEATURE_DISPLAY */
+	lcd_bias_init();
+/* #endif */
 	return 0;
 }
 
@@ -2438,6 +2448,9 @@ static void __exit msm_drm_unregister(void)
 	dp_display_unregister();
 	dsi_display_unregister();
 	sde_rsc_unregister();
+/* #ifdefine OPLUS_FEATURE_DISPLAY */
+	lcd_bias_exit();
+/* #endif */
 	platform_driver_unregister(&msm_platform_driver);
 }
 

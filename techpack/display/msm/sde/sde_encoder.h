@@ -49,7 +49,11 @@
 #define SDE_ENCODER_FRAME_EVENT_SIGNAL_RETIRE_FENCE	BIT(4)
 #define SDE_ENCODER_FRAME_EVENT_CWB_DONE		BIT(5)
 
+#ifdef OPLUS_FEATURE_DISPLAY
+#define IDLE_POWERCOLLAPSE_DURATION	(80 - 16/2)
+#else /* OPLUS_FEATURE_DISPLAY */
 #define IDLE_POWERCOLLAPSE_DURATION	(66 - 16/2)
+#endif /* OPLUS_FEATURE_DISPLAY */
 #define IDLE_POWERCOLLAPSE_IN_EARLY_WAKEUP (200 - 16/2)
 
 /* below this fps limit, timeouts are adjusted based on fps */
@@ -224,6 +228,7 @@ enum sde_sim_qsync_event {
  * @ctl_done_supported          boolean flag to indicate the availability of
  *                              ctl done irq support for the hardware
  * @dynamic_irqs_config         bitmask config to enable encoder dynamic irqs
+ * @vsync_event_wq              Queue to wait for the vsync event complete
  */
 struct sde_encoder_virt {
 	struct drm_encoder base;
@@ -294,10 +299,39 @@ struct sde_encoder_virt {
 	struct msm_mode_info mode_info;
 	bool delay_kickoff;
 	bool autorefresh_solver_disable;
+#ifdef OPLUS_FEATURE_DISPLAY
+	/* OPLUS_FEATURE_ADFR, fake frame */
+	struct hrtimer fakeframe_timer;
+	struct kthread_work fakeframe_work;
+	/* OPLUS_FEATURE_ADFR, double TE */
+	uint32_t cur_mode_hdisplay;
+#endif /* OPLUS_FEATURE_DISPLAY */
 	bool ctl_done_supported;
 
-	unsigned long dynamic_irqs_config;
+    unsigned long dynamic_irqs_config;
+    wait_queue_head_t vsync_event_wq;
 };
+
+#ifdef OPLUS_FEATURE_DISPLAY
+/**
+ * Add for backlight smooths
+ * @g_pri_bk_level: global backlight of the primary screen
+ * @g_sec_bk_level: global backlight of the secondary screen
+ * @g_save_pcc: global pcc save for debug
+ */
+struct oplus_apollo_bk {
+	u32 g_pri_bk_level;
+	u32 g_sec_bk_level;
+};
+
+enum oplus_sync_method {
+	OPLUS_PREPARE_KICKOFF_METHOD = 0,
+	OPLUS_KICKOFF_METHOD,
+	OPLUS_POST_KICKOFF_METHOD,
+	OPLUS_WAIT_VSYNC_METHOD,
+	OPLUS_UNKNOW_METHOD,
+};
+#endif /* OPLUS_FEATURE_DISPLAY */
 
 #define to_sde_encoder_virt(x) container_of(x, struct sde_encoder_virt, base)
 
@@ -764,6 +798,52 @@ static inline bool sde_encoder_is_widebus_enabled(struct drm_encoder *drm_enc)
  */
 bool sde_encoder_is_line_insertion_supported(struct drm_encoder *drm_enc);
 
+#ifdef OPLUS_FEATURE_DISPLAY
+/**
+ * sde_encoder_is_disabled - encoder is disabled
+ * @drm_enc:    Pointer to drm encoder structure
+ * @Return:     bool.
+ */
+bool sde_encoder_is_disabled(struct drm_encoder *drm_enc);
+
+/**
+ * sde_encoder_wait_vblack - wait vblack
+ * @connector:	Pointer to drm connector structure
+ * @drm_enc:	  Pointer to drm encoder structure
+ * @wait_num:    wait vysnc times
+ * @Return:	  void.
+ */
+void sde_encoder_wait_vblack(struct drm_connector *connector, struct drm_encoder *drm_enc, int wait_num);
+
+ /**
+ * sde_encoder_pre_kickoff_update_panel_level - update panel backlight before kickoff
+ * @connector:   Pointer to drm connector
+ * @drm_enc:     structure Pointer to drm encoder structure
+ * @Return:     void.
+ */
+void sde_encoder_pre_kickoff_update_panel_level(struct drm_connector *connector,  struct drm_encoder *drm_enc);
+
+/**
+ * sde_encoder_post_kickoff_update_panel_level - update panel backlight after kickoff
+ * @connector:    Pointer to drm connector structure
+ * @Return:     void.
+ */
+void sde_encoder_post_kickoff_update_panel_level(struct drm_connector *connector);
+
+/**
+ * sde_encoder_update_panel_level - update panel level
+ * @connector:    Pointer to drm connector structure
+ * @drm_enc:    Pointer to drm encoder structure
+ */
+void sde_encoder_update_panel_level(struct drm_connector *connector,  struct drm_encoder *drm_enc);
+
+/**
+ * sde_encoder_is_disabled - encoder is disabled
+ * @drm_enc:    Pointer to drm encoder structure
+ * @Return:     bool.
+ */
+bool sde_encoder_is_disabled(struct drm_encoder *drm_enc);
+#endif /* OPLUS_FEATURE_DISPLAY */
 /**
  * sde_encoder_get_hw_ctl - gets hw ctl from the connector
  * @c_conn: sde connector
@@ -779,6 +859,14 @@ struct sde_hw_ctl *sde_encoder_get_hw_ctl(struct sde_connector *c_conn);
 u32 sde_encoder_get_programmed_fetch_time(struct drm_encoder *encoder);
 
 void sde_encoder_add_data_to_minidump_va(struct drm_encoder *drm_enc);
+#ifndef OPLUS_FEATURE_DISPLAY
+/**
+ * sde_encoder_is_disabled - encoder is disabled
+ * @drm_enc:    Pointer to drm encoder structure
+ * @Return:     bool.
+ */
+bool sde_encoder_is_disabled(struct drm_encoder *drm_enc);
+#endif /* OPLUS_FEATURE_DISPLAY */
 
 /**
  * sde_encoder_misr_sign_event_notify - collect MISR, check with previous value

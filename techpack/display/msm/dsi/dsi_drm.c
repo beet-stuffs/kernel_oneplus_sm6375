@@ -17,6 +17,15 @@
 #include "msm_drv.h"
 #include "sde_encoder.h"
 
+#ifdef OPLUS_FEATURE_DISPLAY_ADFR
+#include "../oplus/oplus_adfr.h"
+#include "../oplus/oplus_display_panel_feature.h"
+#endif /* OPLUS_FEATURE_DISPLAY_ADFR */
+
+#ifdef OPLUS_FEATURE_DISPLAY_ONSCREENFINGERPRINT
+#include "../oplus/oplus_onscreenfingerprint.h"
+#endif /* OPLUS_FEATURE_DISPLAY_ONSCREENFINGERPRINT */
+
 #define to_dsi_bridge(x)     container_of((x), struct dsi_bridge, base)
 #define to_dsi_state(x)      container_of((x), struct dsi_connector_state, base)
 
@@ -200,6 +209,12 @@ static void dsi_bridge_pre_enable(struct drm_bridge *bridge)
 	if (bridge->encoder->crtc->state->active_changed)
 		atomic_set(&c_bridge->display->panel->esd_recovery_pending, 0);
 
+#ifdef OPLUS_FEATURE_DISPLAY
+	mutex_lock(&c_bridge->display->display_lock);
+	oplus_panel_switch_vid_mode(c_bridge->display, &(c_bridge->dsi_mode));
+	mutex_unlock(&c_bridge->display->display_lock);
+#endif
+
 	/* By this point mode should have been validated through mode_fixup */
 	rc = dsi_display_set_mode(c_bridge->display,
 			&(c_bridge->dsi_mode), 0x0);
@@ -208,7 +223,15 @@ static void dsi_bridge_pre_enable(struct drm_bridge *bridge)
 		       c_bridge->id, rc);
 		return;
 	}
+#ifdef OPLUS_FEATURE_DISPLAY_ONSCREENFINGERPRINT
+	mutex_lock(&c_bridge->display->display_lock);
+	oplus_panel_switch_vid_mode_post(c_bridge->display, &(c_bridge->dsi_mode));
+	mutex_unlock(&c_bridge->display->display_lock);
 
+	if (oplus_ofp_is_supported() && oplus_ofp_video_mode_30hz_aod_is_enabled()) {
+		oplus_ofp_video_mode_refresh_flag_update(&(c_bridge->dsi_mode));
+	}
+#endif /* OPLUS_FEATURE_DISPLAY_ONSCREENFINGERPRINT */
 	if (c_bridge->dsi_mode.dsi_mode_flags &
 		(DSI_MODE_FLAG_SEAMLESS | DSI_MODE_FLAG_VRR |
 		 DSI_MODE_FLAG_DYN_CLK)) {
@@ -568,6 +591,10 @@ static bool dsi_bridge_mode_fixup(struct drm_bridge *bridge,
 		return false;
 	}
 
+#ifdef OPLUS_FEATURE_DISPLAY_ADFR
+	oplus_adfr_te_source_vsync_switch_mode_fixup(display, &dsi_mode, panel_dsi_mode);
+#endif /* OPLUS_FEATURE_DISPLAY_ADFR */
+
 	rc = dsi_display_validate_mode(c_bridge->display, &dsi_mode,
 			DSI_VALIDATE_FLAG_ALLOW_ADJUST);
 	if (rc) {
@@ -580,6 +607,10 @@ static bool dsi_bridge_mode_fixup(struct drm_bridge *bridge,
 		DSI_ERR("[%s] failed to validate dsi bridge mode.\n", display->name);
 		return false;
 	}
+#ifdef OPLUS_FEATURE_DISPLAY
+	if (display->is_cont_splash_enabled)
+		dsi_mode.dsi_mode_flags &= ~DSI_MODE_FLAG_DMS;
+#endif /* OPLUS_FEATURE_DISPLAY */
 
 	/* Reject seamless transition when active changed */
 	if (crtc_state->active_changed &&
@@ -902,6 +933,11 @@ int dsi_conn_set_info_blob(struct drm_connector *connector,
 	sde_kms_info_add_keyint(info, "max os brightness", panel->bl_config.brightness_max_level);
 	sde_kms_info_add_keyint(info, "max panel backlight", panel->bl_config.bl_max_level);
 
+
+#ifdef OPLUS_FEATURE_DISPLAY_ONSCREENFINGERPRINT
+	sde_kms_info_add_keyint(info, "exit_aod_cost_frame", panel->oplus_priv.aod_off_frame_cost);
+#endif
+
 	if (panel->spr_info.enable)
 		sde_kms_info_add_keystr(info, "spr_pack_type",
 			msm_spr_pack_type_str[panel->spr_info.pack_type]);
@@ -1001,6 +1037,9 @@ void dsi_conn_set_submode_blob_info(struct drm_connector *conn,
 			dsi_mode->priv_info->topology);
 		if (topo_name)
 			sde_kms_info_add_keystr(info, "topology", topo_name);
+
+		sde_kms_info_add_keyint(info, "pixel_clk_khz",
+				dsi_mode->pixel_clk_khz);
 
 		if (!dsi_mode->priv_info->bit_clk_list.count)
 			continue;

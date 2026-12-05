@@ -29,7 +29,7 @@ def define_pineapple(t, v):
             "CONFIG_QTI_HW_FENCE",
             "CONFIG_QCOM_SPEC_SYNC",
             "CONFIG_MSM_EXT_DISPLAY",
-        ],
+	],
 )
 
 def define_blair(t, v):
@@ -51,6 +51,13 @@ def define_blair(t, v):
             "CONFIG_SYNC_FILE",
             "CONFIG_MSM_SDE_ROTATOR_EVTLOG_DEBUG",
             "CONFIG_DEBUG_FS",
+#ifdef OPLUS_FEATURE_DISPLAY
+	    "OPLUS_FEATURE_DISPLAY",
+	    "OPLUS_FEATURE_DISPLAY_ADFR",
+	    "OPLUS_FEATURE_DISPLAY_TEMP_COMPENSATION",
+	    "OPLUS_FEATURE_DISPLAY_ONSCREENFINGERPRINT",
+	    "OPLUS_FEATURE_DISPLAY_NO_BUILD",
+#endif /* OPLUS_FEATURE_DISPLAY */
         ],
 )
 

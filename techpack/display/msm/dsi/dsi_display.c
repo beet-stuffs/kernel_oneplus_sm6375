@@ -24,6 +24,34 @@
 #include "sde_dbg.h"
 #include "dsi_parser.h"
 
+#ifdef OPLUS_FEATURE_DISPLAY
+#include "sde_trace.h"
+#include <linux/workqueue.h>
+#include "../oplus/oplus_display_esd.h"
+#include "../oplus/oplus_display_panel_feature.h"
+#include <linux/msm_drm_notify.h>
+#include <linux/notifier.h>
+#include "../oplus/oplus_display_private_api.h"
+#include "../oplus/oplus_display_panel_common.h"
+#include "../oplus/oplus_display_panel.h"
+#include "../oplus/oplus_display_interface.h"
+#include <soc/oplus/system/oplus_project.h>
+#include <time.h>
+#include "sde_encoder.h"
+#endif /* OPLUS_FEATURE_DISPLAY */
+
+#ifdef OPLUS_FEATURE_DISPLAY_ADFR
+#include "../oplus/oplus_adfr.h"
+#endif /* OPLUS_FEATURE_DISPLAY_ADFR */
+
+#ifdef OPLUS_FEATURE_DISPLAY_TEMP_COMPENSATION
+#include "../oplus/oplus_display_temp_compensation.h"
+#endif /* OPLUS_FEATURE_DISPLAY_TEMP_COMPENSATION */
+
+#ifdef OPLUS_FEATURE_DISPLAY_ONSCREENFINGERPRINT
+#include "../oplus/oplus_onscreenfingerprint.h"
+#endif /* OPLUS_FEATURE_DISPLAY_ONSCREENFINGERPRINT */
+
 #define to_dsi_display(x) container_of(x, struct dsi_display, host)
 #define INT_BASE_10 10
 
@@ -36,8 +64,19 @@
 
 #define DSI_CLOCK_BITRATE_RADIX 10
 #define MAX_TE_SOURCE_ID  2
+#ifdef OPLUS_FEATURE_DISPLAY
 
+static struct dsi_display *primary_display;
+static struct dsi_display *secondary_display;
+extern int oplus_display_panel_get_id2(void);
+extern int lcd_closebl_flag;
+extern bool is_lhbm_panel;
+#endif /* OPLUS_FEATURE_DISPLAY */
 #define SEC_PANEL_NAME_MAX_LEN  256
+
+#ifdef OPLUS_FEATURE_DISPLAY
+#include <soc/oplus/boot/oplus_project.h>
+#endif /* OPLUS_FEATURE_DISPLAY */
 
 u8 dbgfs_tx_cmd_buf[SZ_4K];
 static char dsi_display_primary[MAX_CMDLINE_PARAM_LEN];
@@ -226,6 +265,9 @@ void dsi_rect_intersect(const struct dsi_rect *r1,
 	}
 }
 
+#ifdef OPLUS_FEATURE_DISPLAY
+unsigned int oplus_bl_print_window = OPLUS_BACKLIGHT_WINDOW_SIZE;
+#endif /* OPLUS_FEATURE_DISPLAY */
 int dsi_display_set_backlight(struct drm_connector *connector,
 		void *display, u32 bl_lvl)
 {
@@ -238,6 +280,10 @@ int dsi_display_set_backlight(struct drm_connector *connector,
 	if (dsi_display == NULL || dsi_display->panel == NULL)
 		return -EINVAL;
 
+#ifdef OPLUS_FEATURE_DISPLAY
+	SDE_ATRACE_BEGIN("dsi_display_set_backlight");
+#endif /* OPLUS_FEATURE_DISPLAY */
+
 	panel = dsi_display->panel;
 
 	mutex_lock(&panel->panel_lock);
@@ -245,6 +291,17 @@ int dsi_display_set_backlight(struct drm_connector *connector,
 		rc = -EINVAL;
 		goto error;
 	}
+
+#ifdef OPLUS_FEATURE_DISPLAY
+	if ((bl_lvl == 0) || (panel->bl_config.bl_level == 0))
+		oplus_bl_print_window = OPLUS_BACKLIGHT_WINDOW_SIZE;
+
+	oplus_panel_post_on_backlight(dsi_display, panel, bl_lvl);
+
+	bl_lvl = oplus_panel_silence_backlight(panel, bl_lvl);
+
+	oplus_printf_backlight_log(dsi_display, bl_lvl);
+#endif /* OPLUS_FEATURE_DISPLAY */
 
 	panel->bl_config.bl_level = bl_lvl;
 
@@ -278,10 +335,29 @@ int dsi_display_set_backlight(struct drm_connector *connector,
 
 error:
 	mutex_unlock(&panel->panel_lock);
+
+#ifdef OPLUS_FEATURE_DISPLAY_ADFR
+	oplus_adfr_sa_mode_restore(dsi_display);
+#endif /* OPLUS_FEATURE_DISPLAY_ADFR */
+
+#ifdef OPLUS_FEATURE_DISPLAY
+	if (!rc)
+		oplus_panel_backlight_notifier(panel, (u32)bl_temp);
+
+	if (oplus_bl_print_window > 0)
+		oplus_bl_print_window--;
+
+	SDE_ATRACE_END("dsi_display_set_backlight");
+#endif /* OPLUS_FEATURE_DISPLAY */
+
 	return rc;
 }
 
+#ifndef OPLUS_FEATURE_DISPLAY
 static int dsi_display_cmd_engine_enable(struct dsi_display *display)
+#else /* OPLUS_FEATURE_DISPLAY */
+int dsi_display_cmd_engine_enable(struct dsi_display *display)
+#endif /* OPLUS_FEATURE_DISPLAY */
 {
 	int rc = 0;
 	int i;
@@ -323,7 +399,11 @@ done:
 	return rc;
 }
 
+#ifndef OPLUS_FEATURE_DISPLAY
 static int dsi_display_cmd_engine_disable(struct dsi_display *display)
+#else /* OPLUS_FEATURE_DISPLAY */
+int dsi_display_cmd_engine_disable(struct dsi_display *display)
+#endif /* OPLUS_FEATURE_DISPLAY */
 {
 	int rc = 0;
 	int i;
@@ -504,7 +584,11 @@ error:
 }
 
 /* Allocate memory for cmd dma tx buffer */
+#ifndef OPLUS_FEATURE_DISPLAY
 static int dsi_host_alloc_cmd_tx_buffer(struct dsi_display *display)
+#else /* OPLUS_FEATURE_DISPLAY */
+int dsi_host_alloc_cmd_tx_buffer(struct dsi_display *display)
+#endif /* OPLUS_FEATURE_DISPLAY */
 {
 	int rc = 0, cnt = 0;
 	struct dsi_display_ctrl *display_ctrl;
@@ -581,6 +665,11 @@ error:
 	return rc;
 }
 
+#ifdef OPLUS_FEATURE_DISPLAY
+EXPORT_SYMBOL(dsi_host_alloc_cmd_tx_buffer);
+#endif /* OPLUS_FEATURE_DISPLAY */
+
+#ifndef OPLUS_FEATURE_DISPLAY
 static bool dsi_display_validate_reg_read(struct dsi_panel *panel)
 {
 	int i, j = 0;
@@ -616,6 +705,7 @@ static bool dsi_display_validate_reg_read(struct dsi_panel *panel)
 
 	return false;
 }
+#endif /* OPLUS_FEATURE_DISPLAY */
 
 static void dsi_display_parse_demura_data(struct dsi_display *display)
 {
@@ -676,8 +766,13 @@ static void dsi_display_parse_te_data(struct dsi_display *display)
 	display->te_source = val;
 }
 
+#ifdef OPLUS_FEATURE_DISPLAY
+void dsi_display_set_cmd_tx_ctrl_flags(struct dsi_display *display,
+		struct dsi_cmd_desc *cmd)
+#else /* OPLUS_FEATURE_DISPLAY */
 static void dsi_display_set_cmd_tx_ctrl_flags(struct dsi_display *display,
 		struct dsi_cmd_desc *cmd)
+#endif /* OPLUS_FEATURE_DISPLAY */
 {
 	struct dsi_display_ctrl *ctrl, *m_ctrl;
 	struct mipi_dsi_msg *msg = &cmd->msg;
@@ -720,6 +815,13 @@ static void dsi_display_set_cmd_tx_ctrl_flags(struct dsi_display *display,
 		 */
 		if (display->panel->panel_mode == DSI_OP_VIDEO_MODE) {
 			flags |= DSI_CTRL_CMD_CUSTOM_DMA_SCHED;
+#ifdef OPLUS_FEATURE_DISPLAY
+                //MIPI_DCS_SET_DISPLAY_BRIGHTNES
+                if ((atomic_read(&display->panel->vidmode_backlight_async_wait)) && (((unsigned char*)(msg->tx_buf))[0] == 0x51)) {
+                        flags |= DSI_CTRL_CMD_ASYNC_WAIT;
+            }
+#endif /* OPLUS_FEATURE_DISPLAY */
+
 		} else {
 			if (msg->flags & MIPI_DSI_MSG_CMD_DMA_SCHED)
 				flags |= DSI_CTRL_CMD_CUSTOM_DMA_SCHED;
@@ -760,7 +862,7 @@ static void dsi_display_set_cmd_tx_ctrl_flags(struct dsi_display *display,
 static int dsi_display_read_status(struct dsi_display_ctrl *ctrl,
 		struct dsi_display *display)
 {
-	int i, rc = 0, count = 0, start = 0, *lenp;
+	int i, rc = 0, count = 0, start = 0, *lenp, ret = 0;
 	struct drm_panel_esd_config *config;
 	struct dsi_cmd_desc *cmds;
 	struct dsi_panel *panel;
@@ -781,6 +883,13 @@ static int dsi_display_read_status(struct dsi_display_ctrl *ctrl,
 
 	if (phy_pll_bypass(display))
 		return 0;
+#ifdef OPLUS_FEATURE_DISPLAY
+	rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_ESD_SWITCH_PAGE);
+	if (rc) {
+		DSI_ERR("[%s] failed to send DSI_CMD_ESD_SWITCH_PAGE, rc=%d\n", panel->name, rc);
+		return rc;
+	}
+#endif /* OPLUS_FEATURE_DISPLAY */
 
 	config = &(panel->esd_config);
 	lenp = config->status_valid_params ?: config->status_cmds_rlen;
@@ -799,6 +908,11 @@ static int dsi_display_read_status(struct dsi_display_ctrl *ctrl,
 		cmds[i].msg.rx_len = config->status_cmds_rlen[i];
 		cmds[i].ctrl_flags = flags;
 		dsi_display_set_cmd_tx_ctrl_flags(display,&cmds[i]);
+
+#ifdef OPLUS_FEATURE_DISPLAY
+		oplus_display_esd_check_mode_switch(panel, i);
+#endif /* OPLUS_FEATURE_DISPLAY */
+
 		rc = dsi_ctrl_transfer_prepare(ctrl->ctrl, cmds[i].ctrl_flags);
 		if (rc) {
 			DSI_ERR("prepare for rx cmd transfer failed rc=%d\n", rc);
@@ -816,6 +930,15 @@ static int dsi_display_read_status(struct dsi_display_ctrl *ctrl,
 
 		dsi_ctrl_transfer_unprepare(ctrl->ctrl, cmds[i].ctrl_flags);
 	}
+#ifdef OPLUS_FEATURE_DISPLAY
+	if (config->esd_default_cmds_switch_enabled) {
+		ret = dsi_panel_tx_cmd_set(panel, DSI_CMD_ESD_SWITCH_DEFAULT_PAGE);
+		if (ret) {
+			DSI_ERR("[%s] failed to send DSI_CMD_ESD_SWITCH_DEFAULT_PAGE, ret=%d\n", panel->name, ret);
+			return ret;
+		}
+	}
+#endif /* OPLUS_FEATURE_DISPLAY */
 
 	return rc;
 }
@@ -833,7 +956,11 @@ static int dsi_display_validate_status(struct dsi_display_ctrl *ctrl,
 		 * panel status read successfully.
 		 * check for validity of the data read back.
 		 */
+#ifdef OPLUS_FEATURE_DISPLAY
+		rc = oplus_panel_validate_reg_read(display->panel);
+#else /* OPLUS_FEATURE_DISPLAY */
 		rc = dsi_display_validate_reg_read(display->panel);
+#endif /* OPLUS_FEATURE_DISPLAY */
 		if (!rc) {
 			rc = -EINVAL;
 			goto exit;
@@ -964,6 +1091,12 @@ int dsi_display_check_status(struct drm_connector *connector, void *display,
 
 	panel = dsi_display->panel;
 
+#ifdef OPLUS_FEATURE_DISPLAY_TEMP_COMPENSATION
+	if (oplus_temp_compensation_is_supported()) {
+		oplus_temp_compensation_temp_check(display);
+	}
+#endif /* OPLUS_FEATURE_DISPLAY_TEMP_COMPENSATION */
+
 	dsi_panel_acquire_panel_lock(panel);
 
 	if (!panel->panel_initialized) {
@@ -974,6 +1107,28 @@ int dsi_display_check_status(struct drm_connector *connector, void *display,
 	/* Prevent another ESD check,when ESD recovery is underway */
 	if (atomic_read(&panel->esd_recovery_pending))
 		goto release_panel_lock;
+
+#ifdef OPLUS_FEATURE_DISPLAY
+	if (panel->oplus_priv.doze_disable_esdcheck) {
+		if (oplus_ofp_get_aod_state()) {
+			DSI_WARN("[ESD] Panel in aod state, skip esd check!\n");
+			goto release_panel_lock;
+		}
+	}
+#endif /* OPLUS_FEATURE_DISPLAY */
+
+#ifdef OPLUS_FEATURE_DISPLAY
+	if (atomic_read(&panel->esd_pending)) {
+		DSI_WARN("Skip the check because esd is pending\n");
+		if (dsi_display->panel->panel_mode == DSI_OP_VIDEO_MODE)
+			atomic_set(&panel->esd_pending, 0);
+		goto release_panel_lock;
+	}
+	if (panel->power_mode != SDE_MODE_DPMS_ON) {
+		DSI_WARN("Skip the check because panel power mode not power on!\n");
+		goto release_panel_lock;
+	}
+#endif /* OPLUS_FEATURE_DISPLAY */
 
 	status_mode = panel->esd_config.status_mode;
 
@@ -1007,7 +1162,13 @@ int dsi_display_check_status(struct drm_connector *connector, void *display,
 	} else if (status_mode == ESD_MODE_PANEL_TE) {
 		rc = dsi_display_status_check_te(dsi_display, te_rechecks);
 		te_check_override = false;
-	} else {
+	}
+#ifdef OPLUS_FEATURE_DISPLAY
+	else if (status_mode == ESD_MODE_PANEL_MIPI_ERR_FLAG) {
+		rc = oplus_display_status_check_mipi_err_gpio(dsi_display);
+	}
+#endif /* OPLUS_FEATURE_DISPLAY */
+	else {
 		DSI_WARN("Unsupported check status mode: %d\n", status_mode);
 		panel->esd_config.esd_enabled = false;
 	}
@@ -2591,6 +2752,9 @@ static void dsi_display_parse_cmdline_topology(struct dsi_display *display,
 	char *sw_te = NULL;
 	unsigned long cmdline_topology = NO_OVERRIDE;
 	unsigned long cmdline_timing = NO_OVERRIDE;
+#ifdef OPLUS_FEATURE_DISPLAY
+	unsigned int oplus_panel_id = NO_OVERRIDE;
+#endif /* OPLUS_FEATURE_DISPLAY */
 
 	if (display_type >= MAX_DSI_ACTIVE_DISPLAY) {
 		DSI_ERR("display_type=%d not supported\n", display_type);
@@ -2624,6 +2788,32 @@ static void dsi_display_parse_cmdline_topology(struct dsi_display *display,
 			goto end;
 		}
 	}
+#ifdef OPLUS_FEATURE_DISPLAY
+	str = strnstr(boot_str, ":PanelID-0x", strlen(boot_str));
+	if (str) {
+		if (sscanf(str, ":PanelID-0x%08X", &oplus_panel_id) != 1) {
+			LCD_ERR("invalid PanelID override: %s\n",
+					boot_str);
+			goto end;
+		}
+		display->oplus_panel_flag = (oplus_panel_id >> 24) & 0xFF;
+		display->oplus_panel_id1 = (oplus_panel_id >> 16) & 0xFF;
+		display->oplus_panel_id2 = (oplus_panel_id >> 8) & 0xFF;
+		display->oplus_panel_id3 = oplus_panel_id & 0xFF;
+	}
+
+	if((0x81 == display->oplus_panel_id1) && (0x03 <= display->oplus_panel_id2)) {
+		is_lhbm_panel = true;
+	}
+
+	LCD_INFO("Parse cmdline display%d PanelID-0x%08X, Flag=0x%02X, ID1=0x%02X, ID2=0x%02X, ID3=0x%02X\n",
+			display_type,
+			oplus_panel_id,
+			display->oplus_panel_flag,
+			display->oplus_panel_id1,
+			display->oplus_panel_id2,
+			display->oplus_panel_id3);
+#endif /* OPLUS_FEATURE_DISPLAY */
 	DSI_DEBUG("successfully parsed command line topology and timing\n");
 end:
 	display->cmdline_topology = cmdline_topology;
@@ -3471,12 +3661,14 @@ int dsi_host_transfer_sub(struct mipi_dsi_host *host, struct dsi_cmd_desc *cmd)
 		int idx = cmd->ctrl;
 
 		rc = dsi_ctrl_transfer_prepare(display->ctrl[idx].ctrl, cmd->ctrl_flags);
+
 		if (rc) {
 			DSI_ERR("failed to prepare for command transfer: %d\n", rc);
 			goto error;
 		}
 
 		rc = dsi_ctrl_cmd_transfer(display->ctrl[idx].ctrl, cmd);
+
 		if (rc)
 			DSI_ERR("[%s] cmd transfer failed, rc=%d\n", display->name, rc);
 
@@ -4275,6 +4467,10 @@ static int dsi_display_res_init(struct dsi_display *display)
 		goto error_ctrl_put;
 	}
 
+#ifdef OPLUS_FEATURE_DISPLAY_TEMP_COMPENSATION
+	oplus_temp_compensation_init(display->panel);
+#endif /* OPLUS_FEATURE_DISPLAY_TEMP_COMPENSATION */
+
 	display->panel->te_using_watchdog_timer |= display->sw_te_using_wd;
 
 	if (!dsi_display_validate_panel_resources(display)) {
@@ -4327,6 +4523,9 @@ static int dsi_display_res_init(struct dsi_display *display)
 		display->is_active = true;
 		display->hw_ownership = true;
 	}
+#ifdef OPLUS_FEATURE_DISPLAY
+	oplus_panel_features_config(display->panel);
+#endif /* OPLUS_FEATURE_DISPLAY */
 
 	return 0;
 error_panel_put:
@@ -4411,6 +4610,7 @@ static bool dsi_display_is_seamless_dfps_possible(
 		DSI_DEBUG("timing.h_back_porch differs %d %d\n",
 				cur->timing.h_back_porch,
 				tgt->timing.h_back_porch);
+		if (dfps_type != DSI_DFPS_IMMEDIATE_HV_P)
 		return false;
 	}
 
@@ -4425,7 +4625,7 @@ static bool dsi_display_is_seamless_dfps_possible(
 		DSI_DEBUG("timing.h_front_porch differs %d %d\n",
 				cur->timing.h_front_porch,
 				tgt->timing.h_front_porch);
-		if (dfps_type != DSI_DFPS_IMMEDIATE_HFP)
+		if ((dfps_type != DSI_DFPS_IMMEDIATE_HFP) && (dfps_type != DSI_DFPS_IMMEDIATE_HV_P))
 			return false;
 	}
 
@@ -4463,7 +4663,7 @@ static bool dsi_display_is_seamless_dfps_possible(
 		DSI_DEBUG("timing.v_front_porch differs %d %d\n",
 				cur->timing.v_front_porch,
 				tgt->timing.v_front_porch);
-		if (dfps_type != DSI_DFPS_IMMEDIATE_VFP)
+		if ((dfps_type != DSI_DFPS_IMMEDIATE_VFP) && (dfps_type != DSI_DFPS_IMMEDIATE_HV_P))
 			return false;
 	}
 
@@ -5024,7 +5224,7 @@ static int dsi_display_dfps_calc_front_porch(
  */
 static int dsi_display_get_dfps_timing(struct dsi_display *display,
 			struct dsi_display_mode *adj_mode,
-				u32 curr_refresh_rate)
+				u32 curr_refresh_rate,int i)
 {
 	struct dsi_dfps_capabilities dfps_caps;
 	struct dsi_display_mode per_ctrl_mode;
@@ -5093,11 +5293,39 @@ static int dsi_display_get_dfps_timing(struct dsi_display *display,
 		if (!rc)
 			adj_mode->timing.h_front_porch *= display->ctrl_count;
 		break;
+	case DSI_DFPS_IMMEDIATE_HV_P:
+		if (i < 0)
+			break;
 
+		if (!dfps_caps.dfps_hfp_list) {
+			DSI_ERR("dfps_caps.dfps_hfp_list is null ptr!");
+			break;
+		}
+
+		adj_mode->timing.h_front_porch = dfps_caps.dfps_hfp_list[i] *= display->ctrl_count;
+		adj_mode->timing.h_back_porch = dfps_caps.dfps_hbp_list[i] *= display->ctrl_count;
+		adj_mode->timing.h_sync_width = dfps_caps.dfps_hpw_list[i] *= display->ctrl_count;
+		adj_mode->timing.v_back_porch = dfps_caps.dfps_vbp_list[i];
+		adj_mode->timing.v_front_porch = dfps_caps.dfps_vfp_list[i];
+		adj_mode->timing.v_sync_width = dfps_caps.dfps_vpw_list[i];
+
+		SDE_EVT32(SDE_EVTLOG_FUNC_CASE3, DSI_DFPS_IMMEDIATE_HV_P,
+			curr_refresh_rate, timing->refresh_rate);
+		SDE_EVT32(adj_mode->timing.h_front_porch, adj_mode->timing.h_back_porch,
+				adj_mode->timing.h_sync_width, adj_mode->timing.v_back_porch,
+				adj_mode->timing.v_front_porch, adj_mode->timing.v_sync_width);
+		break;
 	default:
 		DSI_ERR("Unsupported DFPS mode %d\n", dfps_caps.type);
 		rc = -ENOTSUPP;
 	}
+
+	DSI_INFO("dfps_type=%d, cur_fps=%d, adj_fps=%d, h_active=%d, v_active=%d, hfp:%d, fbp:%d, hpw:%d, vbp:%d, vfp:%d, vpw:%d",
+		dfps_caps.type, curr_refresh_rate, timing->refresh_rate,
+		adj_mode->timing.h_active, adj_mode->timing.v_active,
+		adj_mode->timing.h_front_porch, adj_mode->timing.h_back_porch,
+		adj_mode->timing.h_sync_width, adj_mode->timing.v_back_porch,
+		adj_mode->timing.v_front_porch, adj_mode->timing.v_sync_width);
 
 	return rc;
 }
@@ -5113,7 +5341,7 @@ static bool dsi_display_validate_mode_seamless(struct dsi_display *display,
 	}
 
 	/* Currently the only seamless transition is dynamic fps */
-	rc = dsi_display_get_dfps_timing(display, adj_mode, 0);
+	rc = dsi_display_get_dfps_timing(display, adj_mode, 0, -1);
 	if (rc) {
 		DSI_DEBUG("Dynamic FPS not supported for seamless\n");
 	} else {
@@ -5354,6 +5582,11 @@ static int _dsi_display_dev_init(struct dsi_display *display)
 		       display->name, rc);
 		goto error;
 	}
+
+#ifdef OPLUS_FEATURE_DISPLAY_ADFR
+		oplus_adfr_register_test_te_irq(display);
+#endif /* OPLUS_FEATURE_DISPLAY_ADFR */
+
 error:
 	mutex_unlock(&display->display_lock);
 	return rc;
@@ -5674,6 +5907,12 @@ static int dsi_display_pre_acquire(void *data)
 	return 0;
 }
 
+
+#ifdef OPLUS_FEATURE_DISPLAY
+extern int oplus_display_private_api_init(void);
+extern void  oplus_display_private_api_exit(void);
+#endif /* OPLUS_FEATURE_DISPLAY */
+
 static int dsi_display_init_ctrl(struct dsi_display *display)
 {
 	struct dsi_display_ctrl *display_ctrl;
@@ -5705,6 +5944,7 @@ static int dsi_display_init_ctrl(struct dsi_display *display)
 
 	return rc;
 }
+
 
 /**
  * dsi_display_bind - bind dsi device with controlling device
@@ -5762,6 +6002,17 @@ static int dsi_display_bind(struct device *dev,
 			}
 		}
 	}
+
+#ifdef OPLUS_FEATURE_DISPLAY
+	if(0 != oplus_display_set_vendor(display)) {
+		pr_err("maybe send a null point to oplus display manager\n");
+	}
+
+	/* Add for SUA feature request */
+	if(oplus_is_silence_reboot()) {
+		lcd_closebl_flag = 1;
+	}
+#endif /* OPLUS_FEATURE_DISPLAY */
 
 	mutex_lock(&display->display_lock);
 
@@ -5892,7 +6143,16 @@ static int dsi_display_bind(struct device *dev,
 	}
 
 
+#if defined(PXLW_IRIS_DUAL)
+	/* register osd irq handler */
+	iris_register_osd_irq(display);
+#endif
 	msm_register_vm_event(master, dev, &vm_event_ops, (void *)display);
+#ifdef OPLUS_FEATURE_DISPLAY
+	if (!strcmp(display->display_type, "primary")) {
+		oplus_display_private_api_init();
+	}
+#endif /* OPLUS_FEATURE_DISPLAY */
 
 	goto error;
 
@@ -5941,6 +6201,9 @@ static void dsi_display_unbind(struct device *dev,
 		return;
 	}
 
+#ifdef OPLUS_FEATURE_DISPLAY
+	oplus_display_private_api_exit();
+#endif /* OPLUS_FEATURE_DISPLAY */
 	mutex_lock(&display->display_lock);
 
 	rc = dsi_display_mipi_host_deinit(display);
@@ -6022,7 +6285,11 @@ static int dsi_display_init(struct dsi_display *display)
 	if (rc)
 		DSI_ERR("component add failed, rc=%d\n", rc);
 
+#ifdef OPLUS_FEATURE_DISPLAY
+	DSI_INFO("component add success: %s\n", display->name);
+#else /* OPLUS_FEATURE_DISPLAY */
 	DSI_DEBUG("component add success: %s\n", display->name);
+#endif /* OPLUS_FEATURE_DISPLAY */
 end:
 	return rc;
 }
@@ -6107,6 +6374,7 @@ int dsi_display_dev_probe(struct platform_device *pdev)
 
 	boot_disp = &boot_displays[index];
 	node = pdev->dev.of_node;
+
 	if (boot_disp->boot_disp_en) {
 		/* The panel name should be same as UEFI name index */
 		panel_node = of_find_node_by_name(mdp_node, boot_disp->name);
@@ -6130,6 +6398,15 @@ int dsi_display_dev_probe(struct platform_device *pdev)
 	dsi_display_parse_cmdline_topology(display, index);
 
 	platform_set_drvdata(pdev, display);
+
+#ifdef OPLUS_FEATURE_DISPLAY
+	if (!strcmp(display->display_type, "primary")) {
+		primary_display = display;
+		oplus_display_set_current_display(primary_display);
+	} else {
+		secondary_display = display;
+	}
+#endif /* OPLUS_FEATURE_DISPLAY */
 
 	if (!dsi_display_validate_res(display)) {
 		rc = -EPROBE_DEFER;
@@ -7191,6 +7468,15 @@ int dsi_display_get_modes_helper(struct dsi_display *display,
 			rc = -EINVAL;
 			return rc;
 		}
+#ifdef OPLUS_FEATURE_DISPLAY_ADFR
+		/* OPLUS_FEATURE_ADFR, qcom patch for two TE source */
+		if (display_mode.vsync_source < 0 || display_mode.vsync_source > 15) {
+			display_mode.vsync_source = display->te_source;
+			oplus_adfr_te_source_vsync_switch_get_modes_helper(display, &display_mode);
+			DSI_ERR("[%s] vsync source invalid, use default source %d\n",
+				display->name, display_mode.vsync_source);
+		}
+#endif /* OPLUS_FEATURE_DISPLAY */
 
 		support_cmd_mode = display_mode.panel_mode_caps & DSI_OP_CMD_MODE;
 		support_video_mode = display_mode.panel_mode_caps & DSI_OP_VIDEO_MODE;
@@ -7205,11 +7491,11 @@ int dsi_display_get_modes_helper(struct dsi_display *display,
 		 * when there is no widebus support.
 		 */
 		if (host->dst_format == DSI_PIXEL_FORMAT_RGB101010 &&
-				display_mode.timing.dsc_enabled &&
-				!display_mode.priv_info->widebus_support) {
+			display_mode.timing.dsc_enabled &&
+			!display_mode.priv_info->widebus_support) {
 			host->dst_format = DSI_PIXEL_FORMAT_RGB888;
 			DSI_DEBUG("updated dst_format from %d to %d\n",
-					DSI_PIXEL_FORMAT_RGB101010, host->dst_format);
+				DSI_PIXEL_FORMAT_RGB101010, host->dst_format);
 		}
 
 		num_dfps_rates = ((!dfps_caps.dfps_support ||
@@ -7316,7 +7602,7 @@ int dsi_display_get_modes_helper(struct dsi_display *display,
 			}
 
 			dsi_display_get_dfps_timing(display, sub_mode,
-					curr_refresh_rate);
+					curr_refresh_rate, i);
 
 			/* Avoid override for first sub mode in POMS enabled video mode usecase */
 			if ((i != start) && support_cmd_mode && support_video_mode)
@@ -7660,6 +7946,11 @@ int dsi_display_find_mode(struct dsi_display *display,
 	for (i = 0; i < count; i++) {
 		m = &display->modes[i];
 
+#ifdef OPLUS_FEATURE_DISPLAY_ADFR
+		if (oplus_adfr_h_skew_is_different(display, cmp, m)) {
+			continue;
+		}
+#endif /* OPLUS_FEATURE_DISPLAY */
 		/**
 		 * When dynamic bit clock is enabled with contants FPS,
 		 * the adjusted mode porches value may not match the panel
@@ -7692,6 +7983,12 @@ int dsi_display_find_mode(struct dsi_display *display,
 		}
 
 		if (dsi_display_mode_match(cmp, m, match_flags)) {
+#ifdef OPLUS_FEATURE_DISPLAY_ADFR
+			if (oplus_adfr_h_skew_is_different(display, cmp, m)) {
+				continue;
+			}
+#endif /* OPLUS_FEATURE_DISPLAY_ADFR */
+
 			*out_mode = m;
 			rc = 0;
 			break;
@@ -7768,6 +8065,13 @@ int dsi_display_validate_mode_change(struct dsi_display *display,
 	sde_conn = to_sde_connector(display->drm_conn);
 
 	mutex_lock(&display->display_lock);
+#ifdef OPLUS_FEATURE_DISPLAY
+	if (display->panel->oplus_priv.ffc_enabled &&
+			display->panel->power_mode == SDE_MODE_DPMS_ON &&
+			display->panel->oplus_priv.ffc_delay_frames) {
+		oplus_panel_set_ffc_kickoff_lock(display->panel);
+	}
+#endif /* OPLUS_FEATURE_DISPLAY */
 
 	if (sde_conn->expected_panel_mode == MSM_DISPLAY_VIDEO_MODE &&
 		display->config.panel_mode == DSI_OP_CMD_MODE) {
@@ -7815,6 +8119,14 @@ int dsi_display_validate_mode_change(struct dsi_display *display,
 		if (display->dyn_bit_clk_pending) {
 			if (dyn_clk_caps->dyn_clk_support) {
 				DSI_DEBUG("dynamic clk change detected\n");
+
+#ifdef OPLUS_FEATURE_DISPLAY
+				if (cur_mode->timing.refresh_rate != adj_mode->timing.refresh_rate) {
+					DSI_WARN("dfps and dyn clk not supported in same commit, skipping dyn clk!\n");
+					goto error;
+				}
+#endif /* OPLUS_FEATURE_DISPLAY */
+
 				if ((adj_mode->dsi_mode_flags &
 					DSI_MODE_FLAG_VRR) &&
 					(!dyn_clk_caps->maintain_const_fps)) {
@@ -7839,6 +8151,12 @@ int dsi_display_validate_mode_change(struct dsi_display *display,
 					adj_mode->pixel_clk_khz);
 			}
 			display->dyn_bit_clk_pending = false;
+
+#ifdef OPLUS_FEATURE_DISPLAY
+			if (display->panel->oplus_priv.ffc_enabled) {
+				oplus_display_update_clk_ffc(display, cur_mode, adj_mode);
+			}
+#endif /* OPLUS_FEATURE_DISPLAY */
 		}
 	}
 
@@ -7945,15 +8263,25 @@ int dsi_display_set_mode(struct dsi_display *display,
 		goto error;
 	}
 
+#ifdef OPLUS_FEATURE_DISPLAY_ADFR
+	DSI_INFO("mdp_transfer_time=%d, hactive=%d, vactive=%d, fps=%d, h_skew=%d, clk_rate=%llu, h_sync_width=%d,\
+				h_front_porch=%d, h_back_porch=%d, v_back_porch=%d, v_sync_width=%d, v_front_porch=%d\n",
+			adj_mode.priv_info->mdp_transfer_time_us,
+			timing.h_active, timing.v_active, timing.refresh_rate, timing.h_skew,
+			adj_mode.priv_info->clk_rate_hz, timing.h_sync_width, timing.h_front_porch,
+			timing.h_back_porch, timing.v_back_porch, timing.v_sync_width, timing.v_front_porch);
+#else
 	DSI_INFO("mdp_transfer_time=%d, hactive=%d, vactive=%d, fps=%d, clk_rate=%llu\n",
 			adj_mode.priv_info->mdp_transfer_time_us,
 			timing.h_active, timing.v_active, timing.refresh_rate,
 			adj_mode.priv_info->clk_rate_hz);
+#endif /* OPLUS_FEATURE_DISPLAY */
 	SDE_EVT32(adj_mode.priv_info->mdp_transfer_time_us,
 			timing.h_active, timing.v_active, timing.refresh_rate,
 			adj_mode.priv_info->clk_rate_hz);
 
 	memcpy(display->panel->cur_mode, &adj_mode, sizeof(adj_mode));
+
 error:
 	mutex_unlock(&display->display_lock);
 	return rc;
@@ -7991,6 +8319,30 @@ int dsi_display_set_tpg_state(struct dsi_display *display, bool enable,
 
 	display->is_tpg_enabled = enable;
 error:
+	return rc;
+}
+
+int dsi_display_override_dma_cmd_trig(struct dsi_display *display,
+		enum dsi_trigger_type type)
+{
+	int rc = 0;
+	int i;
+	struct dsi_display_ctrl *ctrl;
+
+	if (!display) {
+		DSI_ERR("Invalid params\n");
+		return -EINVAL;
+	}
+
+	display_for_each_ctrl(i, display) {
+		ctrl = &display->ctrl[i];
+		rc = dsi_ctrl_override_dma_cmd_trig(ctrl->ctrl, type);
+		if (rc) {
+			DSI_ERR("[%s] failed to override dma cmd trigger type for host_%d\n",
+			       display->name, i);
+			break;
+		}
+	}
 	return rc;
 }
 
@@ -8069,6 +8421,13 @@ static void dsi_display_handle_fifo_underflow(struct work_struct *work)
 	DSI_INFO("handle DSI FIFO underflow error\n");
 	SDE_EVT32(SDE_EVTLOG_FUNC_ENTRY);
 
+#ifdef OPLUS_FEATURE_DISPLAY
+	if (get_eng_version() == AGING) {
+		SDE_EVT32(0x11, 0x22, 0x33);
+		SDE_DBG_DUMP(SDE_DBG_BUILT_IN_ALL, "panic");
+	}
+#endif /* OPLUS_FEATURE_DISPLAY */
+
 	dsi_display_clk_ctrl(display->dsi_clk_handle,
 			DSI_ALL_CLKS, DSI_CLK_ON);
 	dsi_display_soft_reset(display);
@@ -8114,6 +8473,13 @@ static void dsi_display_handle_fifo_overflow(struct work_struct *work)
 
 	DSI_INFO("handle DSI FIFO overflow error\n");
 	SDE_EVT32(SDE_EVTLOG_FUNC_ENTRY);
+
+#ifdef OPLUS_FEATURE_DISPLAY
+	if (get_eng_version() == AGING) {
+		SDE_EVT32(0x11, 0x22, 0x33);
+		SDE_DBG_DUMP(SDE_DBG_BUILT_IN_ALL, "panic");
+	}
+#endif /* OPLUS_FEATURE_DISPLAY */
 
 	dsi_display_clk_ctrl(display->dsi_clk_handle,
 			DSI_ALL_CLKS, DSI_CLK_ON);
@@ -8347,6 +8713,12 @@ int dsi_display_prepare(struct dsi_display *display)
 		return -EINVAL;
 	}
 
+#ifdef OPLUS_FEATURE_DISPLAY_TEMP_COMPENSATION
+	if (oplus_temp_compensation_is_supported()) {
+		oplus_temp_compensation_register_ntc_channel(display);
+	}
+#endif /* OPLUS_FEATURE_DISPLAY_TEMP_COMPENSATION */
+
 	SDE_EVT32(SDE_EVTLOG_FUNC_ENTRY);
 	mutex_lock(&display->display_lock);
 
@@ -8496,6 +8868,7 @@ error_panel_post_unprep:
 error:
 	mutex_unlock(&display->display_lock);
 	SDE_EVT32(SDE_EVTLOG_FUNC_EXIT);
+
 	return rc;
 }
 
@@ -8771,6 +9144,13 @@ int dsi_display_pre_commit(void *display,
 			pr_err("%s failed to send qsync commands\n",
 				__func__);
 		SDE_EVT32(params->qsync_mode, rc);
+
+#ifdef OPLUS_FEATURE_DISPLAY_ADFR
+		if (enable) {
+			oplus_adfr_osync_min_fps_update(display);
+		}
+#endif /* OPLUS_FEATURE_DISPLAY_ADFR */
+
 	}
 
 	return rc;
@@ -8822,7 +9202,11 @@ int dsi_display_enable(struct dsi_display *display)
 		display->panel->panel_initialized = true;
 		DSI_DEBUG("cont splash enabled, display enable not required\n");
 		dsi_display_panel_id_notification(display);
-
+#ifdef OPLUS_FEATURE_DISPLAY
+		oplus_display_update_current_display();
+		__oplus_set_power_status(OPLUS_DISPLAY_POWER_ON);
+		display->panel->power_mode = SDE_MODE_DPMS_ON;
+#endif /* OPLUS_FEATURE_DISPLAY */
 		return 0;
 	}
 
@@ -8844,13 +9228,48 @@ int dsi_display_enable(struct dsi_display *display)
 			       display->name, rc);
 			goto error;
 		}
+#ifdef OPLUS_FEATURE_DISPLAY
+		oplus_display_update_current_display();
+#endif /* OPLUS_FEATURE_DISPLAY */
+#ifdef OPLUS_FEATURE_DISPLAY_ADFR
+		oplus_adfr_need_resend_osync_cmd(display, true);
+#endif /* OPLUS_FEATURE_DISPLAY_ADFR */
+#ifdef OPLUS_FEATURE_DISPLAY
+		/*add for panel init code compatibility*/
+		oplus_panel_id_compatibility_init(display);
+		/* vedio mode first screen fps code download */
+		oplus_panel_switch_vid_mode(display, mode);
+		oplus_panel_switch_vid_mode_post(display, mode);
+#endif /* OPLUS_FEATURE_DISPLAY */
+
 	}
+
 	dsi_display_panel_id_notification(display);
+
 	/* Block sending pps command if modeset is due to fps difference */
 	if ((mode->priv_info->dsc_enabled ||
 			mode->priv_info->vdc_enabled) &&
 		!(mode->dsi_mode_flags & DSI_MODE_FLAG_DMS_FPS)) {
+#ifdef OPLUS_FEATURE_DISPLAY
+		if (mode->dsi_mode_flags == DSI_MODE_FLAG_DMS) {
+#ifdef OPLUS_FEATURE_DISPLAY_ADFR
+			DSI_INFO("dsi_mode_flags = %d\n", mode->dsi_mode_flags);
+			/* adfr-pre-switch wait te send */
+			oplus_adfr_pre_switch_send(display->panel);
+#endif /* OPLUS_FEATURE_DISPLAY_ADFR */
+			/* PPS & timming swicth wait te send */
+			if (display->panel->oplus_priv.wait_te_config & BIT(0)) {
+				oplus_display_wait_for_event(display, MSM_ENC_VBLANK);
+				if (display->panel->cur_mode->timing.refresh_rate == 60)
+					oplus_need_to_sync_te(display->panel);
+			}
+		}
+		SDE_ATRACE_BEGIN("dsi_panel_update_pps");
 		rc = dsi_panel_update_pps(display->panel);
+		SDE_ATRACE_END("dsi_panel_update_pps");
+#else
+		rc = dsi_panel_update_pps(display->panel);
+#endif /* OPLUS_FEATURE_DISPLAY */
 		if (rc) {
 			DSI_ERR("[%s] panel pps cmd update failed, rc=%d\n",
 				display->name, rc);
@@ -8859,6 +9278,14 @@ int dsi_display_enable(struct dsi_display *display)
 	}
 
 	if (mode->dsi_mode_flags & DSI_MODE_FLAG_DMS) {
+
+#ifdef OPLUS_FEATURE_DISPLAY_ADFR
+		oplus_adfr_fakeframe_status_update(display->panel, true);
+		oplus_adfr_timing_mux_vsync_switch(display);
+#endif /* OPLUS_FEATURE_DISPLAY_ADFR */
+#ifdef OPLUS_FEATURE_DISPLAY
+		display->panel->ts_timestamp = ktime_get();
+#endif /* OPLUS_FEATURE_DISPLAY */
 		rc = dsi_panel_switch(display->panel);
 		if (rc)
 			DSI_ERR("[%s] failed to switch DSI panel mode, rc=%d\n",
@@ -8895,6 +9322,23 @@ error_disable_panel:
 	(void)dsi_panel_disable(display->panel);
 error:
 	mutex_unlock(&display->display_lock);
+
+#ifdef OPLUS_FEATURE_DISPLAY_ADFR
+	oplus_adfr_resend_osync_cmd(display);
+#endif /* OPLUS_FEATURE_DISPLAY_ADFR */
+
+#ifdef OPLUS_FEATURE_DISPLAY_TEMP_COMPENSATION
+	if (oplus_temp_compensation_is_supported()) {
+		oplus_temp_compensation_data_update(display);
+	}
+#endif /* OPLUS_FEATURE_DISPLAY_TEMP_COMPENSATION */
+
+#ifdef OPLUS_FEATURE_DISPLAY_ONSCREENFINGERPRINT
+	if (display && oplus_ofp_is_supported()) {
+		oplus_ofp_lhbm_pressed_icon_gamma_update(display);
+	}
+#endif /* OPLUS_FEATURE_DISPLAY_ONSCREENFINGERPRINT */
+
 	SDE_EVT32(SDE_EVTLOG_FUNC_EXIT);
 	return rc;
 }
@@ -8914,9 +9358,9 @@ int dsi_display_post_enable(struct dsi_display *display)
 			DSI_MODE_FLAG_POMS_TO_CMD) {
 		dsi_panel_switch_cmd_mode_in(display->panel);
 	} else if (display->panel->cur_mode->dsi_mode_flags &
-			DSI_MODE_FLAG_POMS_TO_VID)
+			DSI_MODE_FLAG_POMS_TO_VID) {
 		dsi_panel_switch_video_mode_in(display->panel);
-	else {
+	} else {
 		rc = dsi_panel_post_enable(display->panel);
 		if (rc)
 			DSI_ERR("[%s] panel post-enable failed, rc=%d\n",
@@ -9055,8 +9499,20 @@ int dsi_display_disable(struct dsi_display *display)
 		display->panel->panel_initialized = false;
 		display->panel->power_mode = SDE_MODE_DPMS_OFF;
 	}
+
+#ifdef OPLUS_FEATURE_DISPLAY_ADFR
+	oplus_adfr_need_force_off_osync_mode(display, true);
+#endif /* OPLUS_FEATURE_DISPLAY_ADFR */
+
+#ifdef OPLUS_FEATURE_DISPLAY
+	oplus_display_update_current_display();
+#endif /* OPLUS_FEATURE_DISPLAY */
 	mutex_unlock(&display->display_lock);
 	SDE_EVT32(SDE_EVTLOG_FUNC_EXIT);
+#ifdef OPLUS_FEATURE_DISPLAY
+	oplus_panel_event_data_notifier_trigger(display->panel,
+			DRM_PANEL_EVENT_BLANK, 0, true);
+#endif /* OPLUS_FEATURE_DISPLAY */
 	return rc;
 }
 
@@ -9251,8 +9707,24 @@ void dsi_display_report_dead(struct dsi_display *display)
 	sde_connector_report_panel_dead(c_conn, false);
 }
 
+#ifdef OPLUS_FEATURE_DISPLAY
+struct dsi_display *get_main_display(void) {
+		return primary_display;
+}
+EXPORT_SYMBOL(get_main_display);
+
+struct dsi_display *get_sec_display(void) {
+		return secondary_display;
+}
+EXPORT_SYMBOL(get_sec_display);
+#endif /* OPLUS_FEATURE_DISPLAY */
 void __init dsi_display_register(void)
 {
+#ifdef OPLUS_FEATURE_DISPLAY
+	if(oplus_display_panel_init())
+		pr_err("fail to init oplus_display_panel_init\n");
+#endif /* OPLUS_FEATURE_DISPLAY */
+
 	dsi_phy_drv_register();
 	dsi_ctrl_drv_register();
 
