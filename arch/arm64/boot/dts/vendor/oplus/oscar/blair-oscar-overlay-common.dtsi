@@ -57,6 +57,8 @@
 #include "touch/oscar-tp.dtsi"
 #include "oscar-fingerprint.dtsi"
 #include "oscar-camera-ldo.dtsi"
+#include "camera/blair-camera.dtsi"
+#include "camera/oscar-camera-sensor.dtsi"
 #include "oscar-fastrpc.dtsi"
 #include "oscar-keys.dtsi"
 #include "oscar-sensor.dtsi"
