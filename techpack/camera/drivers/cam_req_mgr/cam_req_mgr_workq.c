@@ -10,9 +10,7 @@
 #include "cam_mem_mgr_api.h"
 #include <linux/sched/types.h>
 #ifdef OPLUS_FEATURE_CAMERA_COMMON
-struct sched_param {
-	int sched_priority;
-};
+#include <linux/kthread.h>
 
 #define SET_RTTHREAD_PROTITY(func, flags, para) \
   sched_##func(current, flags, para)

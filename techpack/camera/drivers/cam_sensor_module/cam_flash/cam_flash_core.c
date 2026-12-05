@@ -1418,7 +1418,8 @@ int cam_flash_i2c_pkt_parser(struct cam_flash_ctrl *fctrl, void *arg)
 			if (rc) {
 				CAM_ERR(CAM_FLASH,
 				"Failed in Deleting the err: %d", rc);
-				goto buf_free;
+				cam_mem_put_cpu_buf(config.packet_handle);
+				return rc;
 			}
 		#endif /*OPLUS_FEATURE_CAMERA_COMMON*/
 		}
