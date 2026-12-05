@@ -35,3 +35,6 @@ obj-$(CONFIG_PLAT_VERSATILE)	+= versatile/
 obj-y				+= xilinx/
 # sensor list for the DSP
 obj-y += oplus/sensor/
+# boot mode and project information
+obj-y += oplus/boot/
+obj-$(CONFIG_OPLUS_DEVICE_IFNO) += oplus/device_info/
