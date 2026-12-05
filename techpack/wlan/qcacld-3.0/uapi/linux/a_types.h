@@ -31,6 +31,7 @@
 
 typedef unsigned int A_UINT32;
 typedef unsigned long long A_UINT64;
+typedef long long A_INT64;
 typedef unsigned short A_UINT16;
 typedef unsigned char A_UINT8;
 typedef int A_INT32;
