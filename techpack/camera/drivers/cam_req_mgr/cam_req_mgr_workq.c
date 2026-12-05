@@ -8,6 +8,15 @@
 #include "cam_debug_util.h"
 #include "cam_common_util.h"
 #include "cam_mem_mgr_api.h"
+#include <linux/sched/types.h>
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+struct sched_param {
+	int sched_priority;
+};
+
+#define SET_RTTHREAD_PROTITY(func, flags, para) \
+  sched_##func(current, flags, para)
+#endif
 
 #define WORKQ_ACQUIRE_LOCK(workq, flags) {\
 	if ((workq)->in_irq) \
@@ -22,6 +31,32 @@
 	else	\
 		spin_unlock_bh(&(workq)->lock_bh); \
 }
+
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+static int cam_req_mgr_thread(void *data)
+{
+	struct cam_req_mgr_core_workq *workq = (struct cam_req_mgr_core_workq *)data;
+	struct sched_param param = { .sched_priority = 1 };//prio=98
+	SET_RTTHREAD_PROTITY(setscheduler_nocheck, SCHED_FIFO, &param);
+	set_current_state(TASK_INTERRUPTIBLE);
+	schedule();
+
+	while(1)
+	{
+		set_current_state(TASK_INTERRUPTIBLE);
+		if (!kthread_should_stop()) {
+			cam_req_mgr_process_workq(&(workq->work));
+			schedule();
+		}
+		set_current_state(TASK_RUNNING);
+		if (kthread_should_stop())
+			break;
+		cam_req_mgr_process_workq(&(workq->work));
+	}
+
+	return 0;
+}
+#endif
 
 struct crm_workq_task *cam_req_mgr_workq_get_task(
 	struct cam_req_mgr_core_workq *workq)
@@ -177,7 +212,15 @@ int cam_req_mgr_workq_enqueue_task(struct crm_workq_task *task,
 	CAM_DBG(CAM_CRM, "enq task %pK pending_cnt %d",
 		task, atomic_read(&workq->task.pending_cnt));
 
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+	if (workq->thread) {
+		wake_up_process(workq->thread);
+	} else {
+		queue_work(workq->job, &workq->work);
+	}
+#else
 	queue_work(workq->job, &workq->work);
+#endif
 	workq->workq_scheduled_ts = ktime_get();
 	WORKQ_RELEASE_LOCK(workq, flags);
 end:
@@ -217,10 +260,34 @@ int cam_req_mgr_workq_create(char *name, int32_t num_tasks,
 		}
 
 		/* Workq attributes initialization */
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+		strlcpy(crm_workq->workq_name, buf, sizeof(crm_workq->workq_name));
+		mutex_init(&crm_workq->rt_lock);
+#endif
 		INIT_WORK(&crm_workq->work, func);
 		spin_lock_init(&crm_workq->lock_bh);
 		CAM_DBG(CAM_CRM, "LOCK_DBG workq %s lock %pK",
 			name, &crm_workq->lock_bh);
+
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+		if (strstr(crm_workq->workq_name, "CRMCORE")) {
+			mutex_lock(&crm_workq->rt_lock);
+			crm_workq->thread = kthread_run(cam_req_mgr_thread, crm_workq, "%s",
+				crm_workq->workq_name);
+			mutex_unlock(&crm_workq->rt_lock);
+			CAM_INFO(CAM_CRM, "enable %s workqueue thread %p", crm_workq->workq_name, crm_workq->thread);
+			if (IS_ERR(crm_workq->thread) || (NULL == crm_workq->thread)) {
+				CAM_ERR(CAM_CRM, "create workqueue thread failed: %s", crm_workq->workq_name);
+				mutex_lock(&crm_workq->rt_lock);
+				crm_workq->thread = NULL;
+				mutex_unlock(&crm_workq->rt_lock);
+			}
+		} else {
+			mutex_lock(&crm_workq->rt_lock);
+			crm_workq->thread = NULL;
+			mutex_unlock(&crm_workq->rt_lock);
+		}
+#endif
 
 		/* Task attributes initialization */
 		atomic_set(&crm_workq->task.pending_cnt, 0);
@@ -263,6 +330,16 @@ void cam_req_mgr_workq_destroy(struct cam_req_mgr_core_workq **crm_workq)
 
 	CAM_DBG(CAM_CRM, "destroy workque %pK", crm_workq);
 	if (*crm_workq) {
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+		if ((*crm_workq)->thread)  {
+			CAM_INFO(CAM_CRM, "stop %s workqueue thread %p",
+				(*crm_workq)->workq_name, (*crm_workq)->thread);
+			mutex_lock(&(*crm_workq)->rt_lock);
+			kthread_stop((*crm_workq)->thread);
+			(*crm_workq)->thread = NULL;
+			mutex_unlock(&(*crm_workq)->rt_lock);
+		}
+#endif
 		WORKQ_ACQUIRE_LOCK(*crm_workq, flags);
 		if ((*crm_workq)->job) {
 			job = (*crm_workq)->job;

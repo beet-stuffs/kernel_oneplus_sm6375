@@ -9,6 +9,12 @@
 
 #include <linux/types.h>
 #include <linux/ioctl.h>
+#ifndef OPLUS_FEATURE_CAMERA_COMMON
+#define OPLUS_FEATURE_CAMERA_COMMON
+#endif
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+#define SENSOR_ID_LIST_MAX 8
+#endif
 #include <media/cam_defs.h>
 
 #define CAM_SENSOR_PROBE_CMD   (CAM_COMMON_OPCODE_MAX + 1)
@@ -166,6 +172,11 @@ struct cam_cmd_probe {
 	__u32    data_mask;
 	__u16    camera_id;
 	__u16    reserved;
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+	__u16    flash_id;
+	__u16	 sensor_id_list[SENSOR_ID_LIST_MAX];
+	__u16    vcm_id;
+#endif /*OPLUS_FEATURE_CAMERA_COMMON*/
 } __attribute__((packed));
 
 /**
@@ -487,5 +498,9 @@ struct cam_flash_query_cap_info {
 	__u32    max_current_torch[CAM_FLASH_MAX_LED_TRIGGERS];
 	__u32    flash_type;
 } __attribute__ ((packed));
+
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+#include "oplus/media/oplus_cam_sensor.h"
+#endif
 
 #endif

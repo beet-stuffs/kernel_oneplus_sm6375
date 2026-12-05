@@ -16,6 +16,11 @@
 #include "cam_common_util.h"
 #include "cam_packet_util.h"
 #include "cam_mem_mgr_api.h"
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+#include "fw_download_interface.h"
+//#include "sem1217_fw.h"
+bool is_dw9785 = false;
+#endif
 
 int32_t cam_ois_construct_default_power_setting(
 	struct cam_sensor_power_ctrl_t *power_info)
@@ -104,14 +109,20 @@ static int cam_ois_get_dev_handle(struct cam_ois_ctrl_t *o_ctrl,
 	return 0;
 }
 
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+int cam_ois_power_up(struct cam_ois_ctrl_t *o_ctrl)
+#else
 static int cam_ois_power_up(struct cam_ois_ctrl_t *o_ctrl)
+#endif
 {
 	int                             rc = 0;
 	struct cam_hw_soc_info          *soc_info =
 		&o_ctrl->soc_info;
 	struct cam_ois_soc_private *soc_private;
 	struct cam_sensor_power_ctrl_t  *power_info;
-
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+	CAM_INFO(CAM_OIS, "cam_ois_power_up start");
+#endif
 	soc_private =
 		(struct cam_ois_soc_private *)o_ctrl->soc_info.soc_private;
 	power_info = &soc_private->power_info;
@@ -120,7 +131,28 @@ static int cam_ois_power_up(struct cam_ois_ctrl_t *o_ctrl)
 		(power_info->power_down_setting == NULL)) {
 		CAM_INFO(CAM_OIS,
 			"Using default power settings");
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+		if(strstr(o_ctrl->ois_name, "129")){
+			rc = oplus_cam_ois_construct_default_power_setting_129(power_info);
+			CAM_DBG(CAM_OIS,"Using 129 power settings");
+		} else if(strstr(o_ctrl->ois_name, "bu24721")){
+			oplus_cam_ois_construct_default_power_setting_bu24721(power_info);
+			CAM_DBG(CAM_OIS,"Using bu24271 power settings");
+		}else if (strstr(o_ctrl->ois_name, "sem1217s")) {
+			rc = oplus_cam_ois_construct_default_power_setting_1217s(power_info);
+			CAM_INFO(CAM_OIS,"Using 1217 power settings");
+		}else if (strstr(o_ctrl->ois_name, "dw9786")) {
+			rc = oplus_cam_ois_construct_default_power_setting_dw9786(power_info);
+			CAM_INFO(CAM_OIS,"Using dw9786 power settings rc = %d",rc);
+		}else if (strstr(o_ctrl->ois_name, "dw9785")) {
+                        rc = oplus_cam_ois_construct_default_power_setting_dw9785(power_info);
+                        CAM_INFO(CAM_OIS,"Using dw9785 power settings rc = %d",rc);
+                }else{
+			rc = oplus_cam_ois_construct_default_power_setting(power_info);
+		}
+#else
 		rc = cam_ois_construct_default_power_setting(power_info);
+#endif
 		if (rc < 0) {
 			CAM_ERR(CAM_OIS,
 				"Construct default ois power setting failed.");
@@ -164,6 +196,10 @@ static int cam_ois_power_up(struct cam_ois_ctrl_t *o_ctrl)
 		goto cci_failure;
 	}
 
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+	InitOIS(o_ctrl);
+	CAM_INFO(CAM_OIS, "cam_ois_power_up end");
+#endif
 	return rc;
 cci_failure:
 	if (cam_sensor_util_power_down(power_info, soc_info))
@@ -178,7 +214,11 @@ cci_failure:
  *
  * Returns success or failure
  */
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+int cam_ois_power_down(struct cam_ois_ctrl_t *o_ctrl)
+#else
 static int cam_ois_power_down(struct cam_ois_ctrl_t *o_ctrl)
+#endif
 {
 	int32_t                         rc = 0;
 	struct cam_sensor_power_ctrl_t  *power_info;
@@ -191,6 +231,9 @@ static int cam_ois_power_down(struct cam_ois_ctrl_t *o_ctrl)
 		return -EINVAL;
 	}
 
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+	CAM_INFO(CAM_OIS, "cam_ois_power_down start");
+#endif
 	soc_private =
 		(struct cam_ois_soc_private *)o_ctrl->soc_info.soc_private;
 	power_info = &soc_private->power_info;
@@ -201,6 +244,9 @@ static int cam_ois_power_down(struct cam_ois_ctrl_t *o_ctrl)
 		return -EINVAL;
 	}
 
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+	DeinitOIS(o_ctrl);
+#endif
 	rc = cam_sensor_util_power_down(power_info, soc_info);
 	if (rc) {
 		CAM_ERR(CAM_OIS, "power down the core is failed:%d", rc);
@@ -209,6 +255,9 @@ static int cam_ois_power_down(struct cam_ois_ctrl_t *o_ctrl)
 
 	camera_io_release(&o_ctrl->io_master_info);
 
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+	CAM_INFO(CAM_OIS, "cam_ois_power_down end");
+#endif
 	return rc;
 }
 
@@ -277,6 +326,12 @@ static int cam_ois_apply_settings(struct cam_ois_ctrl_t *o_ctrl,
 		if (i2c_list->op_code ==  CAM_SENSOR_I2C_WRITE_RANDOM) {
 			rc = camera_io_dev_write(&(o_ctrl->io_master_info),
 				&(i2c_list->i2c_settings));
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+			CAM_INFO(CAM_OIS,"type=%d write ois register addr=0x%x data=0x%x",
+				o_ctrl->ois_type,
+				i2c_list->i2c_settings.reg_setting->reg_addr,
+				i2c_list->i2c_settings.reg_setting->reg_data);
+#endif
 			if (rc < 0) {
 				CAM_ERR(CAM_OIS,
 					"Failed in Applying i2c wrt settings");
@@ -500,7 +555,10 @@ static int cam_ois_pkt_parse(struct cam_ois_ctrl_t *o_ctrl, void *arg)
 	struct cam_ois_soc_private     *soc_private =
 		(struct cam_ois_soc_private *)o_ctrl->soc_info.soc_private;
 	struct cam_sensor_power_ctrl_t  *power_info = &soc_private->power_info;
-
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+	int                             count=0;
+	int                             enable=0;
+#endif
 	ioctl_ctrl = (struct cam_control *)arg;
 	if (copy_from_user(&dev_config,
 		u64_to_user_ptr(ioctl_ctrl->handle),
@@ -704,6 +762,9 @@ static int cam_ois_pkt_parse(struct cam_ois_ctrl_t *o_ctrl, void *arg)
 		}
 		break;
 	case CAM_OIS_PACKET_OPCODE_OIS_CONTROL:
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+		CAM_INFO(CAM_OIS, "CAM_OIS_PACKET_OPCODE_OIS_CONTROL");
+#endif
 		if (o_ctrl->cam_ois_state < CAM_OIS_CONFIG) {
 			rc = -EINVAL;
 			CAM_WARN(CAM_OIS,
@@ -725,6 +786,17 @@ static int cam_ois_pkt_parse(struct cam_ois_ctrl_t *o_ctrl, void *arg)
 			goto end;
 		}
 
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+		if (!IsOISReady(o_ctrl)) {
+			CAM_ERR(CAM_OIS, "OIS is not ready, apply setting may fail");
+			for(count=0;count<o_ctrl->soc_info.num_rgltr;count++){
+				enable=regulator_is_enabled(regulator_get(o_ctrl->soc_info.dev,o_ctrl->soc_info.rgltr_name[count]));
+				CAM_ERR(CAM_OIS, "regulator enable=%d,name[%d]=%s",enable,count,o_ctrl->soc_info.rgltr_name[count]);
+			}
+		}
+		o_ctrl->ois_poll_thread_control_cmd = CAM_OIS_START_POLL_THREAD;
+		OISControl(o_ctrl);
+#endif
 		rc = cam_ois_apply_settings(o_ctrl, i2c_reg_settings);
 		if (rc < 0) {
 			CAM_ERR(CAM_OIS, "Cannot apply mode settings");
@@ -783,6 +855,67 @@ static int cam_ois_pkt_parse(struct cam_ois_ctrl_t *o_ctrl, void *arg)
 			goto end;
 		}
 
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+                if(o_ctrl->ois_eis_function == 1) {
+                    rc = OIS_READ_HALL_DATA_TO_UMD(o_ctrl,&i2c_read_settings);
+                    if (rc < 0) {
+                        CAM_ERR(CAM_OIS, "cannot read data rc: %d", rc);
+                        delete_request(&i2c_read_settings);
+                        goto config_buf_free;
+                    }
+                }else if(o_ctrl->ois_eis_function == 2) {
+                    rc = OIS_READ_HALL_DATA_TO_UMD_NEW(o_ctrl,&i2c_read_settings);
+                    if (rc < 0) {
+                        CAM_ERR(CAM_OIS, "cannot read data rc: %d", rc);
+                        delete_request(&i2c_read_settings);
+                        goto config_buf_free;
+                    }
+                }else if(o_ctrl->ois_eis_function == 3) {
+                    rc = OIS_READ_HALL_DATA_TO_UMD_129(o_ctrl,&i2c_read_settings);
+                    if (rc < 0) {
+                        CAM_ERR(CAM_OIS, "cannot read data rc: %d", rc);
+                        delete_request(&i2c_read_settings);
+                        goto config_buf_free;
+                    }
+                }else if(o_ctrl->ois_eis_function == 4) {
+                    rc = OIS_READ_HALL_DATA_TO_UMD_TELE124(o_ctrl,&i2c_read_settings);
+                    if (rc < 0) {
+                        CAM_ERR(CAM_OIS, "cannot read data rc: %d", rc);
+                        delete_request(&i2c_read_settings);
+                        goto config_buf_free;
+                    }
+                }else if(o_ctrl->ois_eis_function == 5) {
+                    rc = OIS_READ_HALL_DATA_TO_UMD_Bu24721(o_ctrl,&i2c_read_settings);
+                    if (rc < 0) {
+                        CAM_ERR(CAM_OIS, "cannot read data rc: %d", rc);
+                        delete_request(&i2c_read_settings);
+                        goto config_buf_free;
+                    }
+                }else if(o_ctrl->ois_eis_function == 6) {
+                    rc = OIS_READ_HALL_DATA_TO_UMD_SEM1217S(o_ctrl,&i2c_read_settings);
+                    if (rc < 0) {
+                        CAM_ERR(CAM_OIS, "cannot read data rc: %d", rc);
+                        delete_request(&i2c_read_settings);
+                        goto config_buf_free;
+                    }
+                }else if(o_ctrl->ois_eis_function == 7) {
+                    rc = OIS_READ_HALL_DATA_TO_UMD_DW9786(o_ctrl,&i2c_read_settings);
+                    if (rc < 0) {
+                        CAM_ERR(CAM_OIS, "cannot read data rc: %d", rc);
+                        delete_request(&i2c_read_settings);
+                        goto config_buf_free;
+                    }
+                }else {
+                    rc = cam_sensor_i2c_read_data(
+                        &i2c_read_settings,
+                        &o_ctrl->io_master_info);
+                    if (rc < 0) {
+                        CAM_ERR(CAM_OIS, "cannot read data rc: %d", rc);
+                        delete_request(&i2c_read_settings);
+                        goto config_buf_free;
+                    }
+                }
+#else
 		rc = cam_sensor_i2c_read_data(
 			&i2c_read_settings,
 			&o_ctrl->io_master_info);
@@ -791,7 +924,7 @@ static int cam_ois_pkt_parse(struct cam_ois_ctrl_t *o_ctrl, void *arg)
 			delete_request(&i2c_read_settings);
 			goto end;
 		}
-
+#endif
 		if (csl_packet->num_io_configs > 1) {
 			rc = cam_sensor_util_write_qtimer_to_io_buffer(
 				&io_cfg[1]);
@@ -1044,6 +1177,161 @@ int cam_ois_driver_cmd(struct cam_ois_ctrl_t *o_ctrl, void *arg)
 		}
 		o_ctrl->cam_ois_state = CAM_OIS_CONFIG;
 		break;
+
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+	case CAM_STORE_DUALOIS_GYRO_GAIN:
+	{
+		int m_result = 1;
+		int enable = (int)cmd->reserved;
+
+		if (enable) {
+			m_result = StoreOisGyroGian(o_ctrl);
+			CAM_ERR(CAM_OIS, "start CAM_STORE_DUALOIS_GYRO_GAIN m_result:%d", m_result);
+		} else {
+			CAM_ERR(CAM_OIS, "no need CAM_STORE_DUALOIS_GYRO_GAIN");
+		}
+
+		m_result = copy_to_user((void __user *) cmd->handle, &m_result, sizeof(m_result));
+		if (m_result != 0) {
+			CAM_ERR(CAM_OIS, "Failed set power status:%d !!!", enable);
+			rc = -EFAULT;
+			goto release_mutex;
+		}
+		break;
+	}
+
+	case CAM_WRITE_DUALOIS_GYRO_GAIN:
+	{
+		int m_result = 1;
+		if (strstr(o_ctrl->ois_name, "bu24721")
+			|| strstr(o_ctrl->ois_name, "sem1217s")
+			|| strstr(o_ctrl->ois_name, "dw9786")
+			|| strstr(o_ctrl->ois_name, "dw9785")) {
+			OIS_GYROGAIN current_gyro_gain;
+			if (copy_from_user(&current_gyro_gain, (void __user *)cmd->handle,
+				sizeof(struct ois_gyrogain_t))) {
+				CAM_ERR(CAM_OIS,
+					"Fail in copy oem control infomation form user data");
+				rc = -1;
+				goto release_mutex;
+			} else {
+				WriteOisGyroGian(o_ctrl, &current_gyro_gain);
+			}
+		} else {
+			DUAL_OIS_CALI_RESULTS current_gyro_gain;
+			if (copy_from_user(&current_gyro_gain, (void __user *)cmd->handle,
+				sizeof(struct dual_ois_calibration_t))) {
+				CAM_ERR(CAM_OIS,
+					"Fail in copy oem control infomation form user data");
+				rc = -1;
+				goto release_mutex;
+			} else {
+				WriteOisGyroGianToRam(o_ctrl, &current_gyro_gain);
+			}
+
+			current_gyro_gain.successed = 1;
+			m_result = copy_to_user((void __user *) cmd->handle, &current_gyro_gain, sizeof(struct dual_ois_calibration_t));
+			if (m_result != 0) {
+				CAM_ERR(CAM_OIS, "Failed Copy multi hall data to User:%d !!!", m_result);
+				rc = -1;
+				goto release_mutex;
+			}
+		}
+
+		break;
+	}
+
+	case CAM_FIRMWARE_CALI_GYRO_OFFSET:
+	{
+		uint32_t gyro_offset = 0;
+		if (strstr(o_ctrl->ois_name, "bu24721")) {
+			DoBU24721GyroOffset(o_ctrl, &gyro_offset);
+		} else if (strstr(o_ctrl->ois_name, "sem1217s")) {
+			DoSEM1217SGyroOffset(o_ctrl, &gyro_offset);
+		} else if(strstr(o_ctrl->ois_name, "dw9786")) {
+			DoDW9786GyroOffset(o_ctrl, &gyro_offset);
+		} else if(strstr(o_ctrl->ois_name, "dw9785")) {
+			DoDW9785GyroOffset(o_ctrl, &gyro_offset);
+		}
+		if (copy_to_user((void __user *) cmd->handle, &gyro_offset,
+			sizeof(gyro_offset))) {
+			CAM_ERR(CAM_OIS, "Failed Copy to User");
+			rc = -1;
+			goto release_mutex;
+		}
+
+		break;
+	}
+
+	case CAM_OIS_AGING_SET_WORKING_THREAD:
+	{
+		if (copy_from_user(&(o_ctrl->oisaging_set_thread), (void __user *)cmd->handle,
+			sizeof(o_ctrl->oisaging_set_thread))) {
+			CAM_ERR(CAM_OIS, "OISAging: Failed copy from user");
+			rc = -1;
+			goto release_mutex;
+		} else {
+			DoOisAgingSetThread(o_ctrl);
+		}
+
+		break;
+	}
+
+	case CAM_OIS_AGING_SET_TARGET:
+	{
+		if (copy_from_user(&(o_ctrl->set_target), (void __user *)cmd->handle,
+			sizeof(struct oisaging_set_target_t))) {
+			CAM_ERR(CAM_OIS, "OISAging: Failed copy from user");
+			rc = -1;
+			goto release_mutex;
+		} else {
+			while (true) {
+				if (mutex_trylock(&(o_ctrl->oisaging_work_mutex))) {
+					o_ctrl->oisaging_need_work = 1;
+					mutex_unlock(&(o_ctrl->oisaging_work_mutex));
+					break;
+				}
+				usleep_range(1000, 1005);
+			}
+
+			wake_up_interruptible(&(o_ctrl->oisaging_work_wq));
+		}
+
+		break;
+	}
+
+	case CAM_OIS_AGING_GET_ACTUAL:
+	{
+		uint32_t get_actual[OIS_AGING_LOOP_DATA_NUM] = { 0 };
+		int size = OIS_AGING_LOOP_DATA_NUM;
+
+		DoOisAgingGetActual(o_ctrl, get_actual, size);
+
+		if (copy_to_user((void __user *)cmd->handle, get_actual, sizeof(get_actual))) {
+			CAM_ERR(CAM_OIS, "OISAging: Failed copy to user");
+			rc = -1;
+			goto release_mutex;
+		}
+
+		break;
+	}
+
+	case CAM_OIS_AGING_GET_KMD_LOOP_DONE:
+	{
+		uint32_t loop_done = 0;
+
+		DoOisAgingLoopDone(o_ctrl, &loop_done);
+
+		if (copy_to_user((void __user *)cmd->handle, &loop_done, sizeof(loop_done))) {
+			CAM_ERR(CAM_OIS, "OISAging: Failed copy to user");
+			rc = -1;
+			goto release_mutex;
+		}
+
+		break;
+	}
+#endif
+
 	default:
 		CAM_ERR(CAM_OIS, "invalid opcode");
 		goto release_mutex;

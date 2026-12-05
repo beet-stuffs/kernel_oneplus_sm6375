@@ -867,11 +867,24 @@ static int __cam_isp_ctx_handle_buf_done_for_req_list(
 				ctx->ctx_id);
 			ctx_isp->last_bufdone_err_apply_req_id = 0;
 		} else {
+#ifndef OPLUS_FEATURE_CAMERA_COMMON
 			list_add(&req->list, &ctx->pending_req_list);
 			CAM_DBG(CAM_REQ,
 				"Move active request %lld to pending list(cnt = %d) [bubble recovery], ctx %u",
 				req->request_id, ctx_isp->active_req_cnt,
 				ctx->ctx_id);
+#else
+			CAM_DBG(CAM_REQ,"ctx %u, ctx state %d, request %lld",
+			ctx->ctx_id,ctx->state,req->request_id);
+
+			if (ctx->state != CAM_CTX_FLUSHED) {
+				list_add(&req->list, &ctx->pending_req_list);
+				CAM_DBG(CAM_REQ,
+					"Move active request %lld to pending list(cnt = %d) [bubble recovery], ctx %u",
+					req->request_id, ctx_isp->active_req_cnt,
+					ctx->ctx_id);
+			}
+#endif
 		}
 	} else {
 		if (!ctx_isp->use_frame_header_ts) {
@@ -2753,9 +2766,16 @@ end:
 				notify.error = CRM_KMD_ERR_BUBBLE;
 
 		CAM_WARN(CAM_ISP,
+			#ifdef OPLUS_FEATURE_CAMERA_COMMON
+			//case：07127783 for mipi crc error
+			"Notify CRM: req %lld, frame %lld ctx %u, error %d error code: %d",
+			error_request_id, ctx_isp->frame_id, ctx->ctx_id,
+			notify.error, error_event_data->error_code);
+			#else
 			"Notify CRM: req %lld, frame %lld ctx %u, error %d",
 			error_request_id, ctx_isp->frame_id, ctx->ctx_id,
 			notify.error);
+			#endif /*OPLUS_FEATURE_CAMERA_COMMON*/
 
 		ctx->ctx_crm_intf->notify_err(&notify);
 
@@ -2776,6 +2796,10 @@ end:
 				req_msg.u.err_msg.error_type =
 					CAM_REQ_MGR_ERROR_TYPE_RECOVERY;
 
+			#ifdef OPLUS_FEATURE_CAMERA_COMMON
+			//case：07127783 for mipi crc error
+			req_msg.u.err_msg.error_code = error_event_data->error_code;
+			#endif /*OPLUS_FEATURE_CAMERA_COMMON*/
 			req_msg.u.err_msg.link_hdl = ctx_isp->base->link_hdl;
 			req_msg.u.err_msg.request_id = error_request_id;
 			req_msg.u.err_msg.resource_size = 0x0;
