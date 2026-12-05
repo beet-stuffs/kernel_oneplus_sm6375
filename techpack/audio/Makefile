@@ -41,8 +41,9 @@ USERINCLUDE     += \
 
 # Use LINUXINCLUDE when you must reference the include/ directory.
 # Needed to be compatible with the O= option
+# first, so that these replace the headers of the same name in include/
+LINUXINCLUDE    := -I$(srctree)/techpack/audio/include/compat $(LINUXINCLUDE)
 LINUXINCLUDE    += \
-                -I$(srctree)/techpack/audio/include/compat \
                 -include $(srctree)/techpack/audio/include/compat/audio_compat.h \
                 -DOPLUS_ARCH_EXTENDS -DOPLUS_BUG_STABILITY \
                 -DOPLUS_FEATURE_AUDIO_FTM -DVENDOR_EDIT \
