@@ -525,7 +525,6 @@ int32_t cam_sensor_update_slave_info(struct cam_cmd_probe *probe_info,
 	s_ctrl->pipeline_delay =
 		(probe_info->reserved >> 8) & 0xFF;
 #ifdef OPLUS_FEATURE_CAMERA_COMMON
-	s_ctrl->sensordata->slave_info.vcm_id = probe_info->vcm_id;
 	s_ctrl->sensordata->slave_info.flash_id =
 		probe_info->flash_id;
 	memcpy(s_ctrl->sensordata->slave_info.sensor_id_list, probe_info->sensor_id_list, sizeof(uint16_t) * SENSOR_ID_LIST_MAX);
