@@ -58,7 +58,7 @@
 #include "../../core/src/vdev_mgr_ops.h"
 #include "wma.h"
 #include <../../core/src/wlan_cm_vdev_api.h>
-#include "wlan_action_oui_main.h"
+#include <wlan_action_oui_ucfg_api.h>
 #include <wlan_cm_api.h>
 #include <wlan_mlme_api.h>
 #include <wlan_mlme_ucfg_api.h>
@@ -67,18 +67,8 @@
 #include "wlan_reg_services_api.h"
 #include <lim_mlo.h>
 #include <wlan_vdev_mgr_utils_api.h>
-#include "cfg_ucfg_api.h"
-#include "wlan_twt_cfg_ext_api.h"
-#include <spatial_reuse_api.h>
-#include "wlan_psoc_mlme_api.h"
 #include "wma_he.h"
-#include "wlan_mlo_mgr_sta.h"
-#include "wlan_mlme_main.h"
-#ifdef WLAN_FEATURE_11BE_MLO
-#include <wlan_mlo_mgr_peer.h>
-#endif
-
-#define PUNCTURED_CHAN_POWER 128
+#include "cfg_ucfg_api.h"
 
 /* SME REQ processing function templates */
 static bool __lim_process_sme_sys_ready_ind(struct mac_context *, uint32_t *);
@@ -119,12 +109,10 @@ static void lim_process_update_add_ies(struct mac_context *mac, uint32_t *pMsg);
 static void lim_process_ext_change_channel(struct mac_context *mac_ctx,
 						uint32_t *msg);
 
-static void lim_mlo_sap_validate_and_update_ra(struct pe_session *session,
-					       struct qdf_mac_addr *peer_addr);
 /**
  * enum get_next_lower_bw - Get next higher bandwidth for a given BW.
  * This enum is used in conjunction with
- * wlan_reg_set_channel_params_for_pwrmode API to fetch center frequencies
+ * wlan_reg_set_channel_params_for_freq API to fetch center frequencies
  * for each BW starting from 20MHz upto Max BSS BW in case of non-PSD power.
  *
  */
@@ -372,18 +360,18 @@ static bool __lim_is_sme_assoc_cnf_valid(struct assoc_cnf *assoc_cnf)
 }
 
 /**
- * __lim_is_deferred_msg_for_radar() - Defers the message if radar is detected
+ * __lim_is_defered_msg_for_radar() - Defers the message if radar is detected
  * @mac_ctx: Pointer to Global MAC structure
  * @message: Pointer to message posted from SME to LIM.
  *
  * Has role only if 11h is enabled. Not used on STA side.
  * Defers the message if radar is detected.
  *
- * Return: true, if deferred otherwise return false.
+ * Return: true, if defered otherwise return false.
  */
 static bool
-__lim_is_deferred_msg_for_radar(struct mac_context *mac_ctx,
-				struct scheduler_msg *message)
+__lim_is_defered_msg_for_radar(struct mac_context *mac_ctx,
+			       struct scheduler_msg *message)
 {
 	/*
 	 * fRadarDetCurOperChan will be set only if we
@@ -431,7 +419,6 @@ static bool __lim_process_sme_sys_ready_ind(struct mac_context *mac,
 	if (ANI_DRIVER_TYPE(mac) != QDF_DRIVER_TYPE_MFG) {
 		ready_req->pe_roam_synch_cb = pe_roam_synch_callback;
 		ready_req->pe_disconnect_cb = pe_disconnect_callback;
-		ready_req->pe_roam_set_ie_cb = pe_set_ie_for_roam_invoke;
 		pe_register_mgmt_rx_frm_callback(mac);
 		pe_register_callbacks_with_wma(mac, ready_req);
 		mac->lim.sme_msg_callback = ready_req->sme_msg_cb;
@@ -462,37 +449,19 @@ static bool __lim_process_sme_sys_ready_ind(struct mac_context *mac,
 static void
 lim_configure_ap_start_bss_session(struct mac_context *mac_ctx,
 				   struct pe_session *session,
-				   struct start_bss_config *sme_start_bss_req)
+				   struct start_bss_req *sme_start_bss_req)
 {
-	bool sap_uapsd;
-	uint16_t ht_cap = cfg_default(CFG_AP_PROTECTION_MODE);
-
 	session->limSystemRole = eLIM_AP_ROLE;
 	session->privacy = sme_start_bss_req->privacy;
-	session->fwdWPSPBCProbeReq = 1;
+	session->fwdWPSPBCProbeReq = sme_start_bss_req->fwdWPSPBCProbeReq;
 	session->authType = sme_start_bss_req->authType;
 	/* Store the DTIM period */
 	session->dtimPeriod = (uint8_t) sme_start_bss_req->dtimPeriod;
-
 	/* Enable/disable UAPSD */
-	wlan_mlme_is_sap_uapsd_enabled(mac_ctx->psoc, &sap_uapsd);
-	session->apUapsdEnable = sap_uapsd;
-
-	session->gLimProtectionControl =
-				wlan_mlme_is_ap_prot_enabled(mac_ctx->psoc);
-
-	wlan_mlme_get_ap_protection_mode(mac_ctx->psoc, &ht_cap);
-	qdf_mem_copy((void *)&session->cfgProtection,
-		     (void *)&ht_cap,
-		     sizeof(uint16_t));
-
-	wlan_mlme_get_vendor_vht_for_24ghz(mac_ctx->psoc,
-					   &session->vendor_vht_sap);
+	session->apUapsdEnable = sme_start_bss_req->apUapsdEnable;
 	if (session->opmode == QDF_P2P_GO_MODE) {
-		session->sap_dot11mc = 1;
 		session->proxyProbeRspEn = 0;
 	} else {
-		session->sap_dot11mc = mac_ctx->mlme_cfg->gen.sap_dot11mc;
 		/*
 		 * To detect PBC overlap in SAP WPS mode,
 		 * Host handles Probe Requests.
@@ -504,7 +473,9 @@ lim_configure_ap_start_bss_session(struct mac_context *mac_ctx,
 	}
 	session->ssidHidden = sme_start_bss_req->ssidHidden;
 	session->wps_state = sme_start_bss_req->wps_state;
-
+	session->sap_dot11mc = sme_start_bss_req->sap_dot11mc;
+	session->vendor_vht_sap =
+			sme_start_bss_req->vendor_vht_sap;
 	lim_get_short_slot_from_phy_mode(mac_ctx, session, session->gLimPhyMode,
 		&session->shortSlotTimeSupported);
 
@@ -528,9 +499,7 @@ static void lim_set_privacy(struct mac_context *mac_ctx,
 	else if (QDF_HAS_PARAM(auth_mode, WLAN_CRYPTO_AUTH_SHARED))
 		mac_ctx->mlme_cfg->wep_params.auth_type = eSIR_SHARED_KEY;
 	else if (QDF_HAS_PARAM(akm, WLAN_CRYPTO_KEY_MGMT_FT_SAE) ||
-	    QDF_HAS_PARAM(akm, WLAN_CRYPTO_KEY_MGMT_SAE) ||
-	    QDF_HAS_PARAM(akm, WLAN_CRYPTO_KEY_MGMT_SAE_EXT_KEY) ||
-	    QDF_HAS_PARAM(akm, WLAN_CRYPTO_KEY_MGMT_FT_SAE_EXT_KEY))
+	    QDF_HAS_PARAM(akm, WLAN_CRYPTO_KEY_MGMT_SAE))
 		mac_ctx->mlme_cfg->wep_params.auth_type = eSIR_AUTH_TYPE_SAE;
 
 	if (QDF_HAS_PARAM(ucast_cipher, WLAN_CRYPTO_CIPHER_WEP) ||
@@ -558,6 +527,9 @@ static void lim_set_privacy(struct mac_context *mac_ctx,
 	mac_ctx->mlme_cfg->feature_flags.enable_rsn = rsn_enabled;
 	mac_ctx->mlme_cfg->wep_params.is_privacy_enabled = privacy;
 	mac_ctx->mlme_cfg->wep_params.wep_default_key_id = 0;
+	pe_debug("rsn_enabled %d privacy %d ucast_cipher %x auth_mode %x akm %x auth_type %d",
+		 rsn_enabled, privacy, ucast_cipher, auth_mode, akm,
+		 mac_ctx->mlme_cfg->wep_params.auth_type);
 }
 
 /**
@@ -647,36 +619,11 @@ void lim_strip_he_ies_from_add_ies(struct mac_context *mac_ctx,
 }
 #endif
 
-#ifdef FEATURE_WLAN_WAPI
-
-void lim_strip_wapi_ies_from_add_ies(struct mac_context *mac_ctx,
-				     struct pe_session *session)
-{
-	struct add_ie_params *add_ie = &session->add_ie_params;
-	uint8_t wapiie_buff[DOT11F_IE_WAPIOPAQUE_MAX_LEN + 2];
-	QDF_STATUS status;
-
-	qdf_mem_zero(wapiie_buff, sizeof(wapiie_buff));
-
-	status = lim_strip_ie(mac_ctx, add_ie->probeRespBCNData_buff,
-			      &add_ie->probeRespBCNDataLen,
-			      DOT11F_EID_WAPIOPAQUE, ONE_BYTE,
-			      NULL, 0,
-			      wapiie_buff, DOT11F_IE_WAPIOPAQUE_MAX_LEN);
-	if (status != QDF_STATUS_SUCCESS)
-		pe_debug("Failed to strip WAPI IE status: %d", status);
-}
-#else
-void lim_strip_wapi_ies_from_add_ies(struct mac_context *mac_ctx,
-				     struct pe_session *session)
-{
-}
-#endif
 /**
  * lim_set_ldpc_exception() - to set allow any LDPC exception permitted
  * @mac_ctx: Pointer to mac context
  * @vdev_mlme: vdev mlme
- * @ch_freq: Given channel frequency where connection will go
+ * @channel: Given channel number where connection will go
  *
  * This API will check if hardware allows LDPC to be enabled for provided
  * channel and user has enabled the RX LDPC selection
@@ -711,7 +658,7 @@ static QDF_STATUS lim_set_ldpc_exception(struct mac_context *mac_ctx,
 
 /**
  * lim_revise_req_vht_cap_per_band: Update vht cap based on band
- * @session: Session pointer
+ * session: Session pointer
  *
  * Return: None
  *
@@ -723,6 +670,7 @@ static void lim_revise_req_vht_cap_per_band(struct pe_session *session)
 	vht_config = &session->vht_config;
 	/* Disable shortgi160 and 80 for 2.4Ghz BSS*/
 	if (wlan_reg_is_24ghz_ch_freq(session->curr_op_freq)) {
+		pe_debug("Disable shortgi ie for 80MHz & 160MHz in 2G band");
 		vht_config->shortgi80 = 0;
 		vht_config->shortgi160and80plus80 = 0;
 	}
@@ -765,72 +713,6 @@ static void lim_start_bss_update_ht_vht_caps(struct mac_context *mac_ctx,
 		 session->pLimStartBssReq->vht_channel_width);
 }
 
-#ifdef FEATURE_WLAN_MCC_TO_SCC_SWITCH
-static inline void lim_fill_cc_mode(struct mac_context *mac_ctx,
-				    struct pe_session *session)
-{
-	session->cc_switch_mode = mac_ctx->roam.configParam.cc_switch_mode;
-}
-#else
-static inline void lim_fill_cc_mode(struct mac_context *mac_ctx,
-				    struct pe_session *session)
-{
-}
-#endif
-
-#ifdef WLAN_FEATURE_SON
-/**
- * lim_save_max_mcs_idx() - save max mcs index to mlme component
- * @mac_ctx: Pointer to Global MAC structure
- * @session: pointer to pe session
- *
- * Return: void
- */
-static void
-lim_save_max_mcs_idx(struct mac_context *mac_ctx, struct pe_session *session)
-{
-	tDot11fIEVHTCaps vht_cap;
-	tDot11fIEhe_cap he_cap;
-	tDot11fIEHTCaps ht_cap;
-	u_int8_t session_max_mcs_idx = INVALID_MCS_NSS_INDEX;
-
-	if (IS_DOT11_MODE_HE(session->dot11mode)) {
-		qdf_mem_zero(&he_cap, sizeof(tDot11fIEhe_cap));
-		populate_dot11f_he_caps(mac_ctx, session, &he_cap);
-		session_max_mcs_idx = lim_get_he_max_mcs_idx(session->ch_width,
-							     &he_cap);
-	}
-	if (session_max_mcs_idx == INVALID_MCS_NSS_INDEX &&
-	    IS_DOT11_MODE_VHT(session->dot11mode)) {
-		qdf_mem_zero(&vht_cap, sizeof(tDot11fIEVHTCaps));
-		populate_dot11f_vht_caps(mac_ctx, session, &vht_cap);
-		session_max_mcs_idx = lim_get_vht_max_mcs_idx(&vht_cap);
-	}
-	if (session_max_mcs_idx == INVALID_MCS_NSS_INDEX &&
-	    IS_DOT11_MODE_HT(session->dot11mode)) {
-		qdf_mem_zero(&ht_cap, sizeof(tDot11fIEHTCaps));
-		populate_dot11f_ht_caps(mac_ctx, session, &ht_cap);
-		session_max_mcs_idx = lim_get_ht_max_mcs_idx(&ht_cap);
-	}
-	if (session_max_mcs_idx == INVALID_MCS_NSS_INDEX &&
-	    session->extRateSet.numRates)
-		session_max_mcs_idx =
-				lim_get_max_rate_idx(&session->extRateSet);
-
-	if (session_max_mcs_idx == INVALID_MCS_NSS_INDEX &&
-	    session->rateSet.numRates)
-		session_max_mcs_idx =
-				lim_get_max_rate_idx(&session->rateSet);
-
-	mlme_save_vdev_max_mcs_idx(session->vdev, session_max_mcs_idx);
-}
-#else
-static void
-lim_save_max_mcs_idx(struct mac_context *mac_ctx, struct pe_session *session)
-{
-}
-#endif
-
 /**
  * __lim_handle_sme_start_bss_request() - process SME_START_BSS_REQ message
  *@mac_ctx: Pointer to Global MAC structure
@@ -848,7 +730,7 @@ __lim_handle_sme_start_bss_request(struct mac_context *mac_ctx, uint32_t *msg_bu
 	uint32_t val = 0;
 	tSirMacChanNum channel_number;
 	tLimMlmStartReq *mlm_start_req = NULL;
-	struct start_bss_config *sme_start_bss_req = NULL;
+	struct start_bss_req *sme_start_bss_req = NULL;
 	tSirResultCodes ret_code = eSIR_SME_SUCCESS;
 	uint8_t session_id;
 	struct pe_session *session = NULL;
@@ -860,11 +742,6 @@ __lim_handle_sme_start_bss_request(struct mac_context *mac_ctx, uint32_t *msg_bu
 	int32_t auth_mode;
 	int32_t akm;
 	int32_t rsn_caps;
-	bool cfg_value = false;
-	enum QDF_OPMODE opmode;
-	ePhyChanBondState cb_mode;
-	enum bss_type bss_type;
-	struct qdf_mac_addr bssid;
 
 /* FEATURE_WLAN_DIAG_SUPPORT */
 #ifdef FEATURE_WLAN_DIAG_SUPPORT_LIM
@@ -885,18 +762,10 @@ __lim_handle_sme_start_bss_request(struct mac_context *mac_ctx, uint32_t *msg_bu
 	qdf_mem_copy(sme_start_bss_req, msg_buf, size);
 	vdev_id = sme_start_bss_req->vdev_id;
 
-	opmode = wlan_get_opmode_from_vdev_id(mac_ctx->pdev, vdev_id);
-	if (opmode == QDF_NDI_MODE)
-		bss_type = eSIR_NDI_MODE;
-	else
-		bss_type = eSIR_INFRA_AP_MODE;
-
-	wlan_mlme_get_mac_vdev_id(mac_ctx->pdev, vdev_id, &bssid);
-
 	if ((mac_ctx->lim.gLimSmeState == eLIM_SME_OFFLINE_STATE) ||
 	    (mac_ctx->lim.gLimSmeState == eLIM_SME_IDLE_STATE)) {
 		if (!lim_is_sme_start_bss_req_valid(mac_ctx,
-					sme_start_bss_req, bss_type)) {
+					sme_start_bss_req)) {
 			pe_warn("Received invalid eWNI_SME_START_BSS_REQ");
 			ret_code = eSIR_SME_INVALID_PARAMETERS;
 			goto free;
@@ -907,18 +776,19 @@ __lim_handle_sme_start_bss_request(struct mac_context *mac_ctx, uint32_t *msg_bu
 		 * This is the place where PE is going to create a session.
 		 * If session is not existed, then create a new session
 		 */
-		session = pe_find_session_by_bssid(mac_ctx, bssid.bytes,
-						   &session_id);
+		session = pe_find_session_by_bssid(mac_ctx,
+				sme_start_bss_req->bssid.bytes, &session_id);
 		if (session) {
 			pe_warn("Session Already exists for given BSSID");
 			ret_code = eSIR_SME_BSS_ALREADY_STARTED_OR_JOINED;
 			session = NULL;
 			goto free;
 		} else {
-			session = pe_create_session(mac_ctx, bssid.bytes,
+			session = pe_create_session(mac_ctx,
+					sme_start_bss_req->bssid.bytes,
 					&session_id,
 					mac_ctx->lim.max_sta_of_pe_session,
-					bss_type,
+					sme_start_bss_req->bssType,
 					sme_start_bss_req->vdev_id);
 			if (!session) {
 				pe_warn("Session Can not be created");
@@ -931,7 +801,7 @@ __lim_handle_sme_start_bss_request(struct mac_context *mac_ctx, uint32_t *msg_bu
 						 channel_number);
 		}
 
-		if (QDF_NDI_MODE != opmode) {
+		if (QDF_NDI_MODE != sme_start_bss_req->bssPersona) {
 			/* Probe resp add ie */
 			lim_start_bss_update_add_ie_buffer(mac_ctx,
 				&session->add_ie_params.probeRespData_buff,
@@ -964,7 +834,9 @@ __lim_handle_sme_start_bss_request(struct mac_context *mac_ctx, uint32_t *msg_bu
 		session->pLimStartBssReq = sme_start_bss_req;
 		lim_start_bss_update_ht_vht_caps(mac_ctx, session);
 
-		sir_copy_mac_addr(session->self_mac_addr, bssid.bytes);
+		sir_copy_mac_addr(session->self_mac_addr,
+				  sme_start_bss_req->self_macaddr.bytes);
+
 		/* Copy SSID to session table */
 		qdf_mem_copy((uint8_t *) &session->ssId,
 			     (uint8_t *) &sme_start_bss_req->ssId,
@@ -982,15 +854,6 @@ __lim_handle_sme_start_bss_request(struct mac_context *mac_ctx, uint32_t *msg_bu
 			mac_ctx->pdev, session->curr_op_freq);
 		/* Store the dot 11 mode in to the session Table */
 		session->dot11mode = sme_start_bss_req->dot11mode;
-
-		if (session->dot11mode == MLME_DOT11_MODE_11B)
-			mac_ctx->mlme_cfg->
-				feature_flags.enable_short_slot_time_11g = 0;
-		else
-			mac_ctx->mlme_cfg->feature_flags.
-				enable_short_slot_time_11g =
-						mac_ctx->mlme_cfg->ht_caps.
-							short_slot_time_enabled;
 		ucast_cipher = wlan_crypto_get_param(session->vdev,
 					WLAN_CRYPTO_PARAM_UCAST_CIPHER);
 		auth_mode = wlan_crypto_get_param(session->vdev,
@@ -1001,20 +864,55 @@ __lim_handle_sme_start_bss_request(struct mac_context *mac_ctx, uint32_t *msg_bu
 		lim_set_privacy(mac_ctx, ucast_cipher, auth_mode, akm,
 				sme_start_bss_req->privacy);
 #ifdef FEATURE_WLAN_MCC_TO_SCC_SWITCH
-		lim_fill_cc_mode(mac_ctx, session);
+		session->cc_switch_mode =
+			sme_start_bss_req->cc_switch_mode;
 #endif
+		session->htCapability =
+			IS_DOT11_MODE_HT(session->dot11mode);
+		session->vhtCapability =
+			IS_DOT11_MODE_VHT(session->dot11mode);
 
-		if (!wlan_reg_is_24ghz_ch_freq(session->curr_op_freq)) {
-			vdev_type_nss = &mac_ctx->vdev_type_nss_5g;
-			cb_mode = mac_ctx->roam.configParam.
-						channelBondingMode5GHz;
+		if (IS_DOT11_MODE_HE(session->dot11mode)) {
+			lim_update_session_he_capable(mac_ctx, session);
+			lim_copy_bss_he_cap(session);
+		} else if (wlan_reg_is_6ghz_chan_freq(session->curr_op_freq)) {
+			pe_err("Invalid oper_ch_freq %d for dot11mode %d",
+			       session->curr_op_freq, session->dot11mode);
+			ret_code = eSIR_SME_INVALID_PARAMETERS;
+			goto free;
 		} else {
-			vdev_type_nss = &mac_ctx->vdev_type_nss_2g;
-			cb_mode = mac_ctx->roam.configParam.
-						channelBondingMode24GHz;
+			lim_strip_he_ies_from_add_ies(mac_ctx, session);
 		}
 
-		switch (bss_type) {
+		if (IS_DOT11_MODE_EHT(session->dot11mode)) {
+			lim_update_session_eht_capable(mac_ctx, session);
+			lim_copy_bss_eht_cap(session);
+		} else {
+			lim_strip_eht_ies_from_add_ies(mac_ctx, session);
+		}
+
+		session->txLdpcIniFeatureEnabled =
+			sme_start_bss_req->txLdpcIniFeatureEnabled;
+		rsn_caps = wlan_crypto_get_param(session->vdev,
+						 WLAN_CRYPTO_PARAM_RSN_CAP);
+		session->limRmfEnabled =
+			rsn_caps & WLAN_CRYPTO_RSN_CAP_MFP_ENABLED ? 1 : 0;
+		pe_debug("RMF enabled: %d rsn_caps 0x%x",
+			 session->limRmfEnabled, rsn_caps);
+
+		qdf_mem_copy((void *)&session->rateSet,
+			     (void *)&sme_start_bss_req->operationalRateSet,
+			     sizeof(tSirMacRateSet));
+		qdf_mem_copy((void *)&session->extRateSet,
+			     (void *)&sme_start_bss_req->extendedRateSet,
+			     sizeof(tSirMacRateSet));
+
+		if (!wlan_reg_is_24ghz_ch_freq(session->curr_op_freq))
+			vdev_type_nss = &mac_ctx->vdev_type_nss_5g;
+		else
+			vdev_type_nss = &mac_ctx->vdev_type_nss_2g;
+
+		switch (sme_start_bss_req->bssType) {
 		case eSIR_INFRA_AP_MODE:
 			lim_configure_ap_start_bss_session(mac_ctx, session,
 				sme_start_bss_req);
@@ -1044,49 +942,11 @@ __lim_handle_sme_start_bss_request(struct mac_context *mac_ctx, uint32_t *msg_bu
 		session->nss = session->vdev_nss;
 		if (!mac_ctx->mlme_cfg->vht_caps.vht_cap_info.enable2x2)
 			session->nss = 1;
-
-		session->htCapability =
-			IS_DOT11_MODE_HT(session->dot11mode);
-		session->vhtCapability =
-			IS_DOT11_MODE_VHT(session->dot11mode);
-
-		if (IS_DOT11_MODE_HE(session->dot11mode)) {
-			lim_update_session_he_capable(mac_ctx, session);
-			lim_copy_bss_he_cap(session);
-		} else if (wlan_reg_is_6ghz_chan_freq(session->curr_op_freq)) {
-			pe_err("Invalid oper_ch_freq %d for dot11mode %d",
-			       session->curr_op_freq, session->dot11mode);
-			ret_code = eSIR_SME_INVALID_PARAMETERS;
-			goto free;
-		} else {
-			lim_strip_he_ies_from_add_ies(mac_ctx, session);
-		}
-
-		if (IS_DOT11_MODE_EHT(session->dot11mode)) {
-			lim_update_session_eht_capable(session, true);
-			lim_copy_bss_eht_cap(session);
-		} else {
-			lim_strip_eht_ies_from_add_ies(mac_ctx, session);
-		}
-
-		session->txLdpcIniFeatureEnabled =
-				mac_ctx->mlme_cfg->ht_caps.tx_ldpc_enable;
-		rsn_caps = wlan_crypto_get_param(session->vdev,
-						 WLAN_CRYPTO_PARAM_RSN_CAP);
-		session->limRmfEnabled =
-			rsn_caps & WLAN_CRYPTO_RSN_CAP_MFP_ENABLED ? 1 : 0;
-
-		qdf_mem_copy((void *)&session->rateSet,
-			     (void *)&sme_start_bss_req->operationalRateSet,
-			     sizeof(tSirMacRateSet));
-		qdf_mem_copy((void *)&session->extRateSet,
-			     (void *)&sme_start_bss_req->extendedRateSet,
-			     sizeof(tSirMacRateSet));
 		/*
 		 * Allocate memory for the array of
 		 * parsed (Re)Assoc request structure
 		 */
-		if (bss_type == eSIR_INFRA_AP_MODE) {
+		if (sme_start_bss_req->bssType == eSIR_INFRA_AP_MODE) {
 			session->parsedAssocReq =
 				qdf_mem_malloc(session->dph.dphHashTable.
 						size * sizeof(tpSirAssocReq));
@@ -1097,14 +957,13 @@ __lim_handle_sme_start_bss_request(struct mac_context *mac_ctx, uint32_t *msg_bu
 		}
 
 		if (!sme_start_bss_req->oper_ch_freq &&
-		    bss_type != eSIR_NDI_MODE) {
+		    sme_start_bss_req->bssType != eSIR_NDI_MODE) {
 			pe_err("Received invalid eWNI_SME_START_BSS_REQ");
 			ret_code = eSIR_SME_INVALID_PARAMETERS;
 			goto free;
 		}
 #ifdef QCA_HT_2040_COEX
-		if (mac_ctx->roam.configParam.obssEnabled &&
-		    !policy_mgr_is_vdev_ll_lt_sap(mac_ctx->psoc, vdev_id))
+		if (sme_start_bss_req->obssEnabled)
 			session->htSupportedChannelWidthSet =
 				session->htCapability;
 		else
@@ -1139,6 +998,16 @@ __lim_handle_sme_start_bss_request(struct mac_context *mac_ctx, uint32_t *msg_bu
 				&sme_start_bss_req->rsnIE, session);
 
 		if (LIM_IS_AP_ROLE(session) || LIM_IS_NDI_ROLE(session)) {
+			session->gLimProtectionControl =
+				sme_start_bss_req->protEnabled;
+			/*
+			 * each byte will have the following info
+			 * bit7       bit6    bit5   bit4 bit3   bit2  bit1 bit0
+			 * reserved reserved   RIFS   Lsig n-GF   ht20  11g  11b
+			 */
+			qdf_mem_copy((void *)&session->cfgProtection,
+				     (void *)&sme_start_bss_req->ht_capab,
+				     sizeof(uint16_t));
 			/* Initialize WPS PBC session link list */
 			session->pAPWPSPBCSession = NULL;
 		}
@@ -1154,6 +1023,8 @@ __lim_handle_sme_start_bss_request(struct mac_context *mac_ctx, uint32_t *msg_bu
 			     (uint8_t *) &sme_start_bss_req->ssId,
 			     sme_start_bss_req->ssId.length + 1);
 		mlm_start_req->ssidHidden = sme_start_bss_req->ssidHidden;
+		mlm_start_req->obssProtEnabled =
+			sme_start_bss_req->obssProtEnabled;
 
 		mlm_start_req->bssType = session->bssType;
 
@@ -1163,6 +1034,7 @@ __lim_handle_sme_start_bss_request(struct mac_context *mac_ctx, uint32_t *msg_bu
 		sir_copy_mac_addr(mlm_start_req->bssId, session->bssId);
 		/* store the channel num in mlmstart req structure */
 		mlm_start_req->oper_ch_freq = session->curr_op_freq;
+		mlm_start_req->cbMode = sme_start_bss_req->cbMode;
 		mlm_start_req->beaconPeriod =
 			session->beaconParams.beaconInterval;
 		mlm_start_req->cac_duration_ms =
@@ -1175,13 +1047,6 @@ __lim_handle_sme_start_bss_request(struct mac_context *mac_ctx, uint32_t *msg_bu
 			session->cac_duration_ms =
 				mlm_start_req->cac_duration_ms;
 			session->dfs_regdomain = mlm_start_req->dfs_regdomain;
-			mlm_start_req->cbMode = cb_mode;
-			qdf_status =
-				wlan_mlme_is_ap_obss_prot_enabled(mac_ctx->psoc,
-								  &cfg_value);
-			if (QDF_IS_STATUS_ERROR(qdf_status))
-				pe_err("Unable to get obssProtEnabled");
-			mlm_start_req->obssProtEnabled = cfg_value;
 		} else {
 			val = mac_ctx->mlme_cfg->sap_cfg.dtim_interval;
 			mlm_start_req->dtimPeriod = (uint8_t) val;
@@ -1235,14 +1100,16 @@ __lim_handle_sme_start_bss_request(struct mac_context *mac_ctx, uint32_t *msg_bu
 			mac_ctx->mlme_cfg->power.local_power_constraint = 0;
 
 		mlm_start_req->beacon_tx_rate = session->beacon_tx_rate;
-		lim_save_max_mcs_idx(mac_ctx, session);
+
 		session->limPrevSmeState = session->limSmeState;
 		session->limSmeState = eLIM_SME_WT_START_BSS_STATE;
 
-		lim_dump_session_info(mac_ctx, session);
-		lim_dump_he_info(mac_ctx, session);
-		lim_dump_eht_info(session);
-
+		pe_debug("Freq %d width %d freq0 %d freq1 %d, dot11mode %d nss %d vendor vht %d",
+			 session->curr_op_freq, session->ch_width,
+			 session->ch_center_freq_seg0,
+			 session->ch_center_freq_seg1,
+			 session->dot11mode, session->vdev_nss,
+			 session->vendor_vht_sap);
 		MTRACE(mac_trace
 			(mac_ctx, TRACE_CODE_SME_STATE,
 			session->peSessionId,
@@ -1252,8 +1119,6 @@ __lim_handle_sme_start_bss_request(struct mac_context *mac_ctx, uint32_t *msg_bu
 		if (QDF_IS_STATUS_ERROR(qdf_status))
 			goto free;
 		qdf_mem_free(mlm_start_req);
-		lim_update_rrm_capability(mac_ctx);
-
 		return;
 	} else {
 
@@ -1276,7 +1141,8 @@ free:
 		pe_delete_session(mac_ctx, session);
 		session = NULL;
 	}
-	 lim_send_sme_start_bss_rsp(mac_ctx, ret_code, session, vdev_id);
+	lim_send_sme_start_bss_rsp(mac_ctx, eWNI_SME_START_BSS_RSP, ret_code,
+				   session, vdev_id);
 }
 
 /**
@@ -1286,19 +1152,19 @@ free:
  * @pMsg: Message pointer
  *
  * Wrapper for the function __lim_handle_sme_start_bss_request
- * This message will be deferred until softmac come out of
+ * This message will be defered until softmac come out of
  * scan mode or if we have detected radar on the current
  * operating channel.
  *
  * return true - If we consumed the buffer
- *        false - If have deferred the message.
+ *        false - If have defered the message.
  */
 static bool __lim_process_sme_start_bss_req(struct mac_context *mac,
 					    struct scheduler_msg *pMsg)
 {
-	if (__lim_is_deferred_msg_for_radar(mac, pMsg)) {
+	if (__lim_is_defered_msg_for_radar(mac, pMsg)) {
 		/**
-		 * If message deferred, buffer is not consumed yet.
+		 * If message defered, buffer is not consumed yet.
 		 * So return false
 		 */
 		return false;
@@ -1510,6 +1376,12 @@ static void lim_join_req_update_ht_vht_caps(struct mac_context *mac,
 	session->ht_config = ht_caps.ht_caps;
 
 	if (session->opmode == QDF_STA_MODE) {
+		pe_debug("AP capability shortGI20MHz %d shortGI40MHz %d ini capability short_gi_20_mhz %d short_gi_40_mhz %d",
+			bcn_ie->HTCaps.shortGI20MHz,
+			bcn_ie->HTCaps.shortGI40MHz,
+			session->ht_config.short_gi_20_mhz,
+			session->ht_config.short_gi_40_mhz);
+
 		if (session->ht_config.short_gi_20_mhz)
 			session->ht_config.short_gi_20_mhz =
 						bcn_ie->HTCaps.shortGI20MHz;
@@ -1520,9 +1392,8 @@ static void lim_join_req_update_ht_vht_caps(struct mac_context *mac,
 	}
 
 	lim_revise_req_vht_cap_per_band(session);
-	pe_debug("HT cap 0x%x VHT cap 0x%x, AP cap sgi_20 %d sgi_40 %d",
-		 ht_caps.caps, vht_config.caps,
-		 bcn_ie->HTCaps.shortGI20MHz, bcn_ie->HTCaps.shortGI40MHz);
+	pe_debug("HT capability 0x%x VHT capability 0x%x",
+		 ht_caps.caps, vht_config.caps);
 }
 
 bool
@@ -1555,7 +1426,31 @@ lim_get_vdev_rmf_capable(struct mac_context *mac, struct pe_session *session)
 
 	wlan_objmgr_vdev_release_ref(vdev, WLAN_LEGACY_SME_ID);
 
+	pe_debug("vdev %d peer_rmf_capable %d rsn_caps 0x%x",
+		 session->vdev_id, peer_rmf_capable,
+		 rsn_caps);
+
 	return peer_rmf_capable;
+}
+
+static bool lim_is_fast_roam_enabled(struct mac_context *mac_ctx,
+				     struct wlan_objmgr_vdev *vdev)
+{
+
+	if (wlan_vdev_mlme_get_opmode(vdev) != QDF_STA_MODE)
+		return false;
+
+	if (mac_ctx->mlme_cfg->lfr.enable_fast_roam_in_concurrency)
+		return mac_ctx->mlme_cfg->lfr.lfr_enabled;
+
+	/*
+	 * If fast roam in concurrency is disabled and there are concurrent
+	 * sessions runnig return false.
+	 */
+	if (policy_mgr_get_connection_count(mac_ctx->psoc))
+		return false;
+
+	return mac_ctx->mlme_cfg->lfr.lfr_enabled;
 }
 
 /**
@@ -1682,6 +1577,36 @@ static void lim_handle_iot_ap_no_common_he_rates(struct mac_context *mac,
 #endif
 
 #ifdef WLAN_FEATURE_11AX
+static void
+lim_update_he_caps_mcs(struct mac_context *mac, struct pe_session *session)
+{
+	uint32_t tx_mcs_map = 0;
+	uint32_t rx_mcs_map = 0;
+	uint32_t mcs_map = 0;
+	struct wlan_objmgr_vdev *vdev = session->vdev;
+	struct mlme_legacy_priv *mlme_priv;
+	struct wlan_mlme_cfg *mlme_cfg = mac->mlme_cfg;
+
+	mlme_priv = wlan_vdev_mlme_get_ext_hdl(vdev);
+	if (!mlme_priv)
+		return;
+
+	rx_mcs_map = mlme_cfg->he_caps.dot11_he_cap.rx_he_mcs_map_lt_80;
+	tx_mcs_map = mlme_cfg->he_caps.dot11_he_cap.tx_he_mcs_map_lt_80;
+	mcs_map = rx_mcs_map & 0x3;
+
+	if (session->nss == 1) {
+		tx_mcs_map = HE_SET_MCS_4_NSS(tx_mcs_map, HE_MCS_DISABLE, 2);
+		rx_mcs_map = HE_SET_MCS_4_NSS(rx_mcs_map, HE_MCS_DISABLE, 2);
+	} else {
+		tx_mcs_map = HE_SET_MCS_4_NSS(tx_mcs_map, mcs_map, 2);
+		rx_mcs_map = HE_SET_MCS_4_NSS(rx_mcs_map, mcs_map, 2);
+	}
+	pe_debug("new HE Nss MCS MAP: Rx 0x%0X, Tx: 0x%0X",
+		  rx_mcs_map, tx_mcs_map);
+	mlme_priv->he_config.tx_he_mcs_map_lt_80 = tx_mcs_map;
+	mlme_priv->he_config.rx_he_mcs_map_lt_80 = rx_mcs_map;
+}
 
 /**
  * lim_update_he_caps_htc() - Update htc in he caps
@@ -1704,6 +1629,10 @@ lim_update_he_caps_htc(struct pe_session *session, bool val)
 	mlme_priv->he_config.htc_he = val;
 }
 #else
+static void
+lim_update_he_caps_mcs(struct mac_context *mac, struct pe_session *session)
+{
+}
 
 static void
 lim_update_he_caps_htc(struct pe_session *session,  bool val)
@@ -1712,81 +1641,14 @@ lim_update_he_caps_htc(struct pe_session *session,  bool val)
 #endif
 
 #ifdef WLAN_FEATURE_11BE
-void
+static void
 lim_update_eht_caps_mcs(struct mac_context *mac, struct pe_session *session)
 {
-	uint8_t tx_nss = 0;
-	uint8_t rx_nss = 0;
-	struct wlan_objmgr_vdev *vdev = session->vdev;
-	struct mlme_legacy_priv *mlme_priv;
-	struct wlan_mlme_cfg *mlme_cfg = mac->mlme_cfg;
-	tDot11fIEeht_cap *dot11_eht_cap;
-	tDot11fIEeht_cap *eht_config;
-
-	mlme_priv = wlan_vdev_mlme_get_ext_hdl(vdev);
-	if (!mlme_priv)
-		return;
-
-	eht_config = &mlme_priv->eht_config;
-	dot11_eht_cap = &mlme_cfg->eht_caps.dot11_eht_cap;
-
-	if (session->nss == 1) {
-		tx_nss = 1;
-		rx_nss = 1;
-	} else {
-		tx_nss = dot11_eht_cap->bw_20_tx_max_nss_for_mcs_0_to_7;
-		rx_nss = dot11_eht_cap->bw_20_rx_max_nss_for_mcs_0_to_7;
-	}
-
-	if (!tx_nss || tx_nss > 2 || !rx_nss || rx_nss > 2) {
-		pe_err("invalid Nss values tx_nss: %u rx_nss: %u",
-		       tx_nss, rx_nss);
-		return;
-	}
-
-	eht_config->bw_20_rx_max_nss_for_mcs_0_to_7 = rx_nss;
-	eht_config->bw_20_tx_max_nss_for_mcs_0_to_7 = tx_nss;
-	eht_config->bw_20_rx_max_nss_for_mcs_8_and_9 = rx_nss;
-	eht_config->bw_20_tx_max_nss_for_mcs_8_and_9 = tx_nss;
-	if (dot11_eht_cap->bw_20_rx_max_nss_for_mcs_10_and_11) {
-		eht_config->bw_20_rx_max_nss_for_mcs_10_and_11 = rx_nss;
-		eht_config->bw_20_tx_max_nss_for_mcs_10_and_11 = tx_nss;
-	}
-	if (dot11_eht_cap->bw_20_rx_max_nss_for_mcs_12_and_13) {
-		eht_config->bw_20_rx_max_nss_for_mcs_12_and_13 = rx_nss;
-		eht_config->bw_20_tx_max_nss_for_mcs_12_and_13 = tx_nss;
-	}
-	eht_config->bw_le_80_rx_max_nss_for_mcs_0_to_9 = rx_nss;
-	eht_config->bw_le_80_tx_max_nss_for_mcs_0_to_9 = tx_nss;
-	if (dot11_eht_cap->bw_le_80_rx_max_nss_for_mcs_10_and_11) {
-		eht_config->bw_le_80_rx_max_nss_for_mcs_10_and_11 = rx_nss;
-		eht_config->bw_le_80_tx_max_nss_for_mcs_10_and_11 = tx_nss;
-	}
-	if (dot11_eht_cap->bw_le_80_rx_max_nss_for_mcs_12_and_13) {
-		eht_config->bw_le_80_rx_max_nss_for_mcs_12_and_13 = rx_nss;
-		eht_config->bw_le_80_tx_max_nss_for_mcs_12_and_13 = tx_nss;
-	}
-	eht_config->bw_160_rx_max_nss_for_mcs_0_to_9 = rx_nss;
-	eht_config->bw_160_tx_max_nss_for_mcs_0_to_9 = tx_nss;
-	if (dot11_eht_cap->bw_160_rx_max_nss_for_mcs_10_and_11) {
-		eht_config->bw_160_rx_max_nss_for_mcs_10_and_11 = rx_nss;
-		eht_config->bw_160_tx_max_nss_for_mcs_10_and_11 = tx_nss;
-	}
-	if (dot11_eht_cap->bw_160_rx_max_nss_for_mcs_12_and_13) {
-		eht_config->bw_160_rx_max_nss_for_mcs_12_and_13 = rx_nss;
-		eht_config->bw_160_tx_max_nss_for_mcs_12_and_13 = tx_nss;
-	}
-	eht_config->bw_320_rx_max_nss_for_mcs_0_to_9 = rx_nss;
-	eht_config->bw_320_tx_max_nss_for_mcs_0_to_9 = tx_nss;
-
-	if (dot11_eht_cap->bw_320_rx_max_nss_for_mcs_10_and_11) {
-		eht_config->bw_320_rx_max_nss_for_mcs_10_and_11 = rx_nss;
-		eht_config->bw_320_tx_max_nss_for_mcs_10_and_11 = tx_nss;
-	}
-	if (dot11_eht_cap->bw_320_rx_max_nss_for_mcs_12_and_13) {
-		eht_config->bw_320_rx_max_nss_for_mcs_12_and_13 = rx_nss;
-		eht_config->bw_320_tx_max_nss_for_mcs_12_and_13 = tx_nss;
-	}
+}
+#else
+static void
+lim_update_eht_caps_mcs(struct mac_context *mac, struct pe_session *session)
+{
 }
 #endif
 
@@ -1794,9 +1656,9 @@ static void lim_check_oui_and_update_session(struct mac_context *mac_ctx,
 					     struct pe_session *session,
 					     tDot11fBeaconIEs *ie_struct)
 {
-	struct action_oui_search_attr vendor_ap_search_attr = {0};
+	struct action_oui_search_attr vendor_ap_search_attr;
 	uint16_t ie_len;
-	bool follow_ap_edca;
+	bool force_max_nss, follow_ap_edca;
 	struct bss_description *bss_desc =
 					&session->lim_join_req->bssDescription;
 	bool is_vendor_ap_present;
@@ -1832,24 +1694,34 @@ static void lim_check_oui_and_update_session(struct mac_context *mac_ctx,
 	vendor_ap_search_attr.enable_5g =
 				wlan_reg_is_5ghz_ch_freq(bss_desc->chan_freq);
 
+	force_max_nss = ucfg_action_oui_search(mac_ctx->psoc,
+					&vendor_ap_search_attr,
+					ACTION_OUI_FORCE_MAX_NSS);
+
 	if (!mac_ctx->mlme_cfg->vht_caps.vht_cap_info.enable2x2) {
+		force_max_nss = false;
 		session->nss = 1;
 		session->vdev_nss = 1;
 	}
 
+	if (!force_max_nss && session->nss > ap_nss) {
+		session->nss = ap_nss;
+		session->vdev_nss = ap_nss;
+	}
+
 	/*
 	 * If CCK WAR is set for current AP, update to firmware via
-	 * wmi_vdev_param_abg_mode_tx_chain_num
+	 * WMI_VDEV_PARAM_ABG_MODE_TX_CHAIN_NUM
 	 */
 	is_vendor_ap_present =
-			wlan_action_oui_search(mac_ctx->psoc,
+			ucfg_action_oui_search(mac_ctx->psoc,
 					       &vendor_ap_search_attr,
 					       ACTION_OUI_CCKM_1X1);
 	if (is_vendor_ap_present) {
-		pe_debug("vdev: %d wmi_vdev_param_abg_mode_tx_chain_num 1",
+		pe_debug("vdev: %d WMI_VDEV_PARAM_ABG_MODE_TX_CHAIN_NUM 1",
 			 session->vdev_id);
 		wma_cli_set_command(session->vdev_id,
-			(int)wmi_vdev_param_abg_mode_tx_chain_num, 1,
+			(int)WMI_VDEV_PARAM_ABG_MODE_TX_CHAIN_NUM, 1,
 			VDEV_CMD);
 	}
 
@@ -1858,7 +1730,7 @@ static void lim_check_oui_and_update_session(struct mac_context *mac_ctx,
 	 * mode to 11N.
 	 */
 	is_vendor_ap_present =
-		wlan_action_oui_search(mac_ctx->psoc,
+		ucfg_action_oui_search(mac_ctx->psoc,
 				       &vendor_ap_search_attr,
 				       ACTION_OUI_SWITCH_TO_11N_MODE);
 	if (mac_ctx->roam.configParam.is_force_1x1 &&
@@ -1869,19 +1741,19 @@ static void lim_check_oui_and_update_session(struct mac_context *mac_ctx,
 	     session->dot11mode == MLME_DOT11_MODE_11AC_ONLY))
 		session->dot11mode = MLME_DOT11_MODE_11N;
 
-	follow_ap_edca = wlan_action_oui_search(mac_ctx->psoc,
-						&vendor_ap_search_attr,
-						ACTION_OUI_DISABLE_AGGRESSIVE_EDCA);
+	follow_ap_edca = ucfg_action_oui_search(mac_ctx->psoc,
+				    &vendor_ap_search_attr,
+				    ACTION_OUI_DISABLE_AGGRESSIVE_EDCA);
 	mlme_set_follow_ap_edca_flag(session->vdev, follow_ap_edca);
 
-	if (wlan_action_oui_search(mac_ctx->psoc, &vendor_ap_search_attr,
+	if (ucfg_action_oui_search(mac_ctx->psoc, &vendor_ap_search_attr,
 				   ACTION_OUI_HOST_RECONN)) {
 		mlme_set_reconn_after_assoc_timeout_flag(
 			mac_ctx->psoc, session->vdev_id,
 			true);
 	}
 	is_vendor_ap_present =
-			wlan_action_oui_search(mac_ctx->psoc,
+			ucfg_action_oui_search(mac_ctx->psoc,
 					       &vendor_ap_search_attr,
 					       ACTION_OUI_CONNECT_1X1);
 
@@ -1901,9 +1773,9 @@ static void lim_check_oui_and_update_session(struct mac_context *mac_ctx,
 
 	if (!is_vendor_ap_present) {
 		is_vendor_ap_present =
-			wlan_action_oui_search(mac_ctx->psoc,
-					       &vendor_ap_search_attr,
-					       ACTION_OUI_CONNECT_1X1_WITH_1_CHAIN);
+			ucfg_action_oui_search(mac_ctx->psoc,
+				&vendor_ap_search_attr,
+				ACTION_OUI_CONNECT_1X1_WITH_1_CHAIN);
 		if (is_vendor_ap_present)
 			pe_debug("1x1 with 1 Chain AP");
 	}
@@ -1921,13 +1793,6 @@ static void lim_check_oui_and_update_session(struct mac_context *mac_ctx,
 		pe_debug("For special ap, NSS: %d force 1x1 %d",
 			  session->nss,
 			  mac_ctx->roam.configParam.is_force_1x1);
-	}
-
-	if (WLAN_REG_IS_24GHZ_CH_FREQ(bss_desc->chan_freq) &&
-		wlan_action_oui_search(mac_ctx->psoc,
-				       &vendor_ap_search_attr,
-				       ACTION_OUI_AUTH_ASSOC_6MBPS_2GHZ)) {
-		session->is_oui_auth_assoc_6mbps_2ghz_enable = true;
 	}
 
 	if (WLAN_REG_IS_24GHZ_CH_FREQ(bss_desc->chan_freq) &&
@@ -1961,91 +1826,36 @@ static void lim_check_oui_and_update_session(struct mac_context *mac_ctx,
 	 * control enabled, SAP can't decode unicast pkt from DUT.
 	 * Fix it by clearing ht control bit in he cap when send peer assoc cmd
 	 * to firmware when connect such IOT AP with 11ax mode.
-	 * New requirement is to change default setting for HT control to false.
 	 */
-	if (is_vendor_ap_present)
-		lim_update_he_caps_htc(session, !is_vendor_ap_present);
+	lim_update_he_caps_htc(session, !is_vendor_ap_present);
 }
 
 static enum mlme_dot11_mode
-lim_get_user_dot11_mode(struct wlan_objmgr_vdev *vdev)
+lim_get_self_dot11_mode(struct mac_context *mac_ctx, enum QDF_OPMODE opmode)
 {
-	WMI_HOST_WIFI_STANDARD wifi_std;
-
-	wifi_std = mlme_get_vdev_wifi_std(vdev);
-
-	switch (wifi_std) {
-	case WMI_HOST_WIFI_STANDARD_4:
-		return MLME_DOT11_MODE_11N;
-	case WMI_HOST_WIFI_STANDARD_5:
-		return MLME_DOT11_MODE_11AC;
-	case WMI_HOST_WIFI_STANDARD_6:
-	case WMI_HOST_WIFI_STANDARD_6E:
-		return MLME_DOT11_MODE_11AX;
-	case WMI_HOST_WIFI_STANDARD_7:
-	default:
-		return MLME_DOT11_MODE_11BE;
-	}
-}
-
-static enum mlme_dot11_mode
-lim_intersect_user_dot11_mode(struct mac_context *mac_ctx,
-			      enum QDF_OPMODE opmode, uint8_t vdev_id,
-			      enum mlme_dot11_mode self_mode)
-{
-	struct wlan_objmgr_vdev *vdev;
-	enum mlme_dot11_mode user_mode;
-
-	switch (opmode) {
-	case QDF_STA_MODE:
-	case QDF_P2P_CLIENT_MODE:
-		break;
-	default:
-		return self_mode;
-	}
-
-	vdev = wlan_objmgr_get_vdev_by_id_from_pdev(mac_ctx->pdev, vdev_id,
-						    WLAN_MLME_OBJMGR_ID);
-	if (!vdev)
-		return self_mode;
-
-	user_mode = lim_get_user_dot11_mode(vdev);
-	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_OBJMGR_ID);
-
-	return user_mode > self_mode ? self_mode : user_mode;
-}
-
-static enum mlme_dot11_mode
-lim_get_self_dot11_mode(struct mac_context *mac_ctx, enum QDF_OPMODE opmode,
-			uint8_t vdev_id)
-{
-	struct wlan_objmgr_vdev *vdev;
-	struct vdev_mlme_obj *vdev_mlme;
-	enum mlme_vdev_dot11_mode vdev_dot11_mode;
 	enum mlme_dot11_mode self_dot11_mode =
 				mac_ctx->mlme_cfg->dot11_mode.dot11_mode;
+	enum mlme_vdev_dot11_mode vdev_dot11_mode;
+	uint8_t dot11_mode_indx;
+	uint32_t vdev_type_dot11_mode =
+			mac_ctx->mlme_cfg->dot11_mode.vdev_type_dot11_mode;
 
 	switch (opmode) {
 	case QDF_STA_MODE:
+		dot11_mode_indx = STA_DOT11_MODE_INDX;
+		break;
 	case QDF_P2P_CLIENT_MODE:
+		dot11_mode_indx = P2P_DEV_DOT11_MODE_INDX;
 		break;
 	default:
 		return self_dot11_mode;
 	}
 
-	vdev = wlan_objmgr_get_vdev_by_id_from_pdev(mac_ctx->pdev, vdev_id,
-						    WLAN_MLME_OBJMGR_ID);
-	if (!vdev)
-		return self_dot11_mode;
+	vdev_dot11_mode = QDF_GET_BITS(vdev_type_dot11_mode, dot11_mode_indx,
+				       4);
 
-	vdev_mlme = wlan_vdev_mlme_get_cmpt_obj(vdev);
-	if (!vdev_mlme) {
-		wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_OBJMGR_ID);
-		return self_dot11_mode;
-	}
-
-	vdev_dot11_mode = vdev_mlme->proto.vdev_dot11_mode;
-	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_OBJMGR_ID);
+	pe_debug("self_dot11_mode %d, vdev_dot11 %d, dev_mode %d",
+		  self_dot11_mode, vdev_dot11_mode, opmode);
 
 	if (vdev_dot11_mode == MLME_VDEV_DOT11_MODE_AUTO)
 		return self_dot11_mode;
@@ -2062,53 +1872,11 @@ lim_get_self_dot11_mode(struct mac_context *mac_ctx, enum QDF_OPMODE opmode,
 	    vdev_dot11_mode == MLME_VDEV_DOT11_MODE_11AX)
 		return MLME_DOT11_MODE_11AX;
 
-	if (IS_DOT11_MODE_EHT(self_dot11_mode) &&
-	    vdev_dot11_mode == MLME_VDEV_DOT11_MODE_11BE)
-		return MLME_DOT11_MODE_11BE;
-
 	return self_dot11_mode;
 }
 
-static bool
-lim_get_bss_11be_mode_allowed(struct mac_context *mac_ctx,
-			      struct bss_description *bss_desc,
-			      tDot11fBeaconIEs *ie_struct)
-{
-	struct scan_cache_entry *scan_entry;
-	bool is_eht_allowed;
-
-	if (!ie_struct->eht_cap.present)
-		return false;
-
-	scan_entry = wlan_scan_get_entry_by_bssid(mac_ctx->pdev,
-						  (struct qdf_mac_addr *)
-						  bss_desc->bssId);
-
-	/*
-	 * If AP advertises multiple AKMs(WPA2 PSK + WPA3), allow connection
-	 * in 11BE mode as our connection is going to be WPA3
-	 */
-	if (scan_entry) {
-		is_eht_allowed =
-			wlan_cm_is_eht_allowed_for_current_security(
-					wlan_pdev_get_psoc(mac_ctx->pdev),
-					scan_entry, false);
-		util_scan_free_cache_entry(scan_entry);
-		if (!is_eht_allowed) {
-			pe_debug("Downgrade to 11ax mode due to AP security validation failure");
-			return false;
-		}
-	}
-	return mlme_get_bss_11be_allowed(
-			mac_ctx->psoc,
-			(struct qdf_mac_addr *)&bss_desc->bssId,
-			(uint8_t *)&bss_desc->ieFields[0],
-			wlan_get_ielen_from_bss_description(bss_desc));
-}
-
 static enum mlme_dot11_mode
-lim_get_bss_dot11_mode(struct mac_context *mac_ctx,
-		       struct bss_description *bss_desc,
+lim_get_bss_dot11_mode(struct bss_description *bss_desc,
 		       tDot11fBeaconIEs *ie_struct)
 {
 	enum mlme_dot11_mode bss_dot11_mode;
@@ -2139,9 +1907,13 @@ lim_get_bss_dot11_mode(struct mac_context *mac_ctx,
 	if (ie_struct->he_cap.present)
 		bss_dot11_mode = MLME_DOT11_MODE_11AX;
 
-	if (ie_struct->eht_cap.present &&
-	    lim_get_bss_11be_mode_allowed(mac_ctx, bss_desc, ie_struct))
+	if (ie_struct->eht_cap.present)
 		bss_dot11_mode = MLME_DOT11_MODE_11BE;
+
+	pe_debug("bss HT %d VHT %d HE %d EHT %d nw_type %d bss dot11_mode %d",
+		 ie_struct->HTCaps.present, ie_struct->VHTCaps.present,
+		 ie_struct->he_cap.present, ie_struct->eht_cap.present,
+		 bss_desc->nwType, bss_dot11_mode);
 
 	return bss_dot11_mode;
 }
@@ -2306,7 +2078,9 @@ lim_handle_11n_dot11_mode(enum mlme_dot11_mode bss_dot11_mode,
 		*intersected_mode = MLME_DOT11_MODE_11N;
 		break;
 	case MLME_DOT11_MODE_11AC:
+		/* fallthrough */
 	case MLME_DOT11_MODE_11BE:
+		/* fallthrough */
 	case MLME_DOT11_MODE_11AX:
 		if (ie_struct->HTCaps.present) {
 			*intersected_mode = MLME_DOT11_MODE_11N;
@@ -2758,7 +2532,7 @@ lim_verify_dot11_mode_with_crypto(struct pe_session *session)
 	else
 		session->dot11mode = MLME_DOT11_MODE_11A;
 
-	pe_info("HT not supported with TKIP/WEP overriding dot11mode to %d",
+	pe_info("HT not supported with TKIP/WEP overiding dot11mode to %d",
 		session->dot11mode);
 
 	session->he_with_wep_tkip =
@@ -2776,16 +2550,12 @@ lim_fill_dot11_mode(struct mac_context *mac_ctx, struct pe_session *session,
 	enum mlme_dot11_mode bss_dot11_mode;
 	enum mlme_dot11_mode intersected_mode;
 
-	self_dot11_mode = lim_get_self_dot11_mode(mac_ctx, session->opmode,
-						  session->vdev_id);
+	self_dot11_mode = lim_get_self_dot11_mode(mac_ctx, session->opmode);
+	bss_dot11_mode = lim_get_bss_dot11_mode(bss_desc, ie_struct);
 
-	/* if user set dot11 mode by cmd, need to do intersect first */
-	self_dot11_mode =
-		   lim_intersect_user_dot11_mode(mac_ctx, session->opmode,
-						 session->vdev_id,
-						 self_dot11_mode);
-
-	bss_dot11_mode = lim_get_bss_dot11_mode(mac_ctx, bss_desc, ie_struct);
+	pe_debug("vdev id %d opmode %d self dot11mode %d bss_dot11 mode %d",
+		 session->vdev_id, session->opmode, self_dot11_mode,
+		 bss_dot11_mode);
 
 	status = lim_get_intersected_dot11_mode_sta_ap(mac_ctx, self_dot11_mode,
 						       bss_dot11_mode,
@@ -2794,15 +2564,8 @@ lim_fill_dot11_mode(struct mac_context *mac_ctx, struct pe_session *session,
 	if (QDF_IS_STATUS_ERROR(status))
 		return status;
 
-	pe_debug("vdev id %d opmode %d self dot11mode %d bss_dot11 mode %d intersected %d",
-		 session->vdev_id, session->opmode, self_dot11_mode,
-		 bss_dot11_mode, intersected_mode);
-
-	if (wlan_vdev_mlme_is_mlo_link_vdev(session->vdev) &&
-	    !IS_DOT11_MODE_EHT(intersected_mode))
-		return QDF_STATUS_E_INVAL;
-
 	session->dot11mode = intersected_mode;
+
 	lim_verify_dot11_mode_with_crypto(session);
 
 	return status;
@@ -2811,35 +2574,14 @@ lim_fill_dot11_mode(struct mac_context *mac_ctx, struct pe_session *session,
 #ifdef WLAN_FEATURE_11AX
 static bool lim_enable_twt(struct mac_context *mac_ctx, tDot11fBeaconIEs *ie)
 {
-	struct s_ext_cap *ext_cap;
-	bool twt_support_in_11n = false;
-	bool twt_request = false;
-
-	if (!ie) {
-		pe_debug("ie is null");
-		return false;
-	}
-
-	wlan_twt_cfg_get_support_requestor(mac_ctx->psoc, &twt_request);
-	if (twt_request && (ie->qcn_ie.present || ie->he_cap.twt_responder)) {
+	if (mac_ctx->mlme_cfg->he_caps.dot11_he_cap.twt_request && ie &&
+	    (ie->qcn_ie.present || ie->he_cap.twt_responder)) {
 		pe_debug("TWT is supported, hence disable UAPSD; twt req supp: %d,twt respon supp: %d, QCN_IE: %d",
 			  mac_ctx->mlme_cfg->he_caps.dot11_he_cap.twt_request,
 			  ie->he_cap.twt_responder,
 			  ie->qcn_ie.present);
 		return true;
 	}
-
-	wlan_twt_cfg_get_support_in_11n(mac_ctx->psoc,
-					&twt_support_in_11n);
-	ext_cap = (struct s_ext_cap *)ie->ExtCap.bytes;
-	if (twt_support_in_11n && ie->ExtCap.present &&
-	    ext_cap->twt_responder_support) {
-		pe_debug("TWT is supported for 11n, twt_support_in_11n %d, ext_cap %d, twt_responder support %d",
-			 twt_support_in_11n, ie->ExtCap.present,
-			 ext_cap->twt_responder_support);
-		return true;
-	}
-
 	return false;
 }
 #else
@@ -2856,6 +2598,19 @@ static int8_t lim_get_cfg_max_tx_power(struct mac_context *mac,
 	return wlan_get_cfg_max_tx_power(mac->psoc, mac->pdev, ch_freq);
 }
 
+#ifdef FEATURE_WLAN_MCC_TO_SCC_SWITCH
+static inline void lim_fill_cc_mode(struct mac_context *mac_ctx,
+			     struct pe_session *session)
+{
+	session->cc_switch_mode = mac_ctx->roam.configParam.cc_switch_mode;
+}
+#else
+static inline void lim_fill_cc_mode(struct mac_context *mac_ctx,
+			     struct pe_session *session)
+{
+}
+#endif
+
 #ifdef FEATURE_WLAN_DIAG_SUPPORT_LIM
 static inline void lim_fill_rssi(struct pe_session *session,
 				 struct bss_description *bss_desc)
@@ -2868,6 +2623,24 @@ static inline void lim_fill_rssi(struct pe_session *session,
 {
 }
 #endif
+
+static QDF_STATUS lim_check_and_validate_6g_ap(struct mac_context *mac_ctx,
+					       struct bss_description *bss,
+					       tDot11fBeaconIEs *ie)
+{
+	tDot11fIEhe_op *he_op = &ie->he_op;
+
+	if (!wlan_reg_is_6ghz_chan_freq(bss->chan_freq))
+		return QDF_STATUS_SUCCESS;
+
+	if (!he_op->oper_info_6g_present) {
+		pe_err(QDF_MAC_ADDR_FMT" Invalid 6GHZ AP BSS description IE",
+			QDF_MAC_ADDR_REF(bss->bssId));
+		return QDF_STATUS_E_INVAL;
+	}
+
+	return QDF_STATUS_SUCCESS;
+}
 
 #if defined(WLAN_SAE_SINGLE_PMK) && defined(WLAN_FEATURE_ROAM_OFFLOAD)
 /**
@@ -2886,8 +2659,7 @@ lim_update_sae_single_pmk_ap_cap(struct mac_context *mac,
 	akm = wlan_crypto_get_param(session->vdev,
 				    WLAN_CRYPTO_PARAM_KEY_MGMT);
 
-	if ((QDF_HAS_PARAM(akm, WLAN_CRYPTO_KEY_MGMT_SAE) ||
-	     QDF_HAS_PARAM(akm, WLAN_CRYPTO_KEY_MGMT_SAE_EXT_KEY)) &&
+	if (QDF_HAS_PARAM(akm, WLAN_CRYPTO_KEY_MGMT_SAE) &&
 	    mac->mlme_cfg->lfr.sae_single_pmk_feature_enabled)
 		wlan_mlme_set_sae_single_pmk_bss_cap(mac->psoc,
 			session->vdev_id,
@@ -2902,28 +2674,6 @@ lim_update_sae_single_pmk_ap_cap(struct mac_context *mac,
 }
 #endif
 
-#ifdef WLAN_FEATURE_11BE_MLO
-static void lim_get_mld_peer(struct wlan_objmgr_vdev *vdev,
-			     struct qdf_mac_addr *bssid)
-{
-	struct wlan_objmgr_peer *peer;
-
-	if (!vdev || !wlan_vdev_mlme_is_mlo_vdev(vdev))
-		return;
-
-	peer = wlan_vdev_get_bsspeer(vdev);
-	if (!peer)
-		return;
-
-	qdf_mem_copy(bssid->bytes, peer->mldaddr, QDF_MAC_ADDR_SIZE);
-}
-#else
-static void lim_get_mld_peer(struct wlan_objmgr_vdev *vdev,
-			     struct qdf_mac_addr *bssid)
-{
-}
-#endif
-
 #ifdef WLAN_FEATURE_SAE
 static void lim_update_sae_config(struct mac_context *mac,
 				  struct pe_session *session)
@@ -2934,16 +2684,15 @@ static void lim_update_sae_config(struct mac_context *mac,
 	qdf_mem_copy(bssid.bytes, session->bssId,
 		     QDF_MAC_ADDR_SIZE);
 
-	/* For MLO connection, override BSSID with peer mldaddr */
-	lim_get_mld_peer(session->vdev, &bssid);
+
 
 	pmksa = wlan_crypto_get_pmksa(session->vdev, &bssid);
 	if (!pmksa)
 		return;
 
 	session->sae_pmk_cached = true;
-	pe_debug("PMKSA Found for BSSID=" QDF_MAC_ADDR_FMT,
-		 QDF_MAC_ADDR_REF(bssid.bytes));
+	pe_debug("Found for BSSID=" QDF_MAC_ADDR_FMT,
+		 QDF_MAC_ADDR_REF(session->bssId));
 }
 #else
 static inline void lim_update_sae_config(struct mac_context *mac,
@@ -2971,9 +2720,11 @@ static void
 lim_fill_ese_params(struct mac_context *mac_ctx, struct pe_session *session,
 		    bool ese_version_present)
 {
+	if (cm_is_ese_connection(session->vdev, ese_version_present))
+		session->isESEconnection = true;
+
 	wlan_cm_set_ese_assoc(mac_ctx->pdev, session->vdev_id,
-			      cm_is_ese_connection(session->vdev,
-			      ese_version_present));
+			      session->isESEconnection);
 }
 #else
 static inline void
@@ -3135,82 +2886,9 @@ static void lim_update_qos(struct mac_context *mac_ctx,
 		 session->limWmeEnabled);
 }
 
-static void lim_reset_self_ocv_caps(struct pe_session *session)
-{
-	uint16_t self_rsn_cap;
-
-	self_rsn_cap = wlan_crypto_get_param(session->vdev,
-					     WLAN_CRYPTO_PARAM_RSN_CAP);
-	if (self_rsn_cap == -1)
-		return;
-
-	self_rsn_cap &= ~WLAN_CRYPTO_RSN_CAP_OCV_SUPPORTED;
-
-	/* Update the new rsn caps */
-	wlan_crypto_set_vdev_param(session->vdev, WLAN_CRYPTO_PARAM_RSN_CAP,
-				   self_rsn_cap);
-
-}
-
-bool lim_enable_cts_to_self_for_exempted_iot_ap(
-				       struct mac_context *mac_ctx,
-				       struct pe_session *session,
-				       uint8_t *ie_ptr,
-				       uint16_t ie_len)
-{
-	struct action_oui_search_attr vendor_ap_search_attr = {0};
-
-	vendor_ap_search_attr.ie_data = ie_ptr;
-	vendor_ap_search_attr.ie_length = ie_len;
-
-	if (wlan_action_oui_search(mac_ctx->psoc, &vendor_ap_search_attr,
-				   ACTION_OUI_ENABLE_CTS2SELF)) {
-		pe_debug("vdev %d: enable cts to self", session->vdev_id);
-		wma_cli_set_command(session->vdev_id,
-				    wmi_vdev_param_enable_rtscts,
-				    FW_CTS2SELF_PROFILE, VDEV_CMD);
-		return true;
-	}
-	return false;
-}
-
-/**
- * lim_disable_bformee_for_iot_ap() - disable bformee for iot ap
- *@mac_ctx: mac context
- *@session: pe session
- *@bss_desc: bss descriptor
- *
- * When connect IoT AP with BW 160MHz and NSS 2, disable Beamformee
- *
- * Return: None
- */
-static void
-lim_disable_bformee_for_iot_ap(struct mac_context *mac_ctx,
-			       struct pe_session *session,
-			       struct bss_description *bss_desc)
-{
-	struct action_oui_search_attr vendor_ap_search_attr = {0};
-	uint16_t ie_len;
-
-	ie_len = wlan_get_ielen_from_bss_description(bss_desc);
-
-	vendor_ap_search_attr.ie_data = (uint8_t *)&bss_desc->ieFields[0];
-	vendor_ap_search_attr.ie_length = ie_len;
-
-	if (wlan_action_oui_search(mac_ctx->psoc,
-				   &vendor_ap_search_attr,
-				   ACTION_OUI_DISABLE_BFORMEE) &&
-	    session->nss == 2 && CH_WIDTH_160MHZ == session->ch_width) {
-		session->vht_config.su_beam_formee = 0;
-		session->vht_config.mu_beam_formee = 0;
-		pe_debug("IoT ap with BW 160 MHz NSS 2, disable Beamformee");
-	}
-}
-
 QDF_STATUS
 lim_fill_pe_session(struct mac_context *mac_ctx, struct pe_session *session,
-		    struct bss_description *bss_desc,
-		    enum wlan_status_code *req_fail_status_code)
+		    struct bss_description *bss_desc)
 {
 	uint8_t bss_chan_id;
 	tDot11fBeaconIEs *ie_struct;
@@ -3218,13 +2896,13 @@ lim_fill_pe_session(struct mac_context *mac_ctx, struct pe_session *session,
 	ePhyChanBondState cb_mode;
 	const uint8_t *vendor_ie;
 	uint16_t ie_len;
-	int8_t local_power_constraint = 0;
+	int8_t local_power_constraint;
 	struct vdev_mlme_obj *mlme_obj;
 	bool is_pwr_constraint = false;
 	tSirMacCapabilityInfo *ap_cap_info;
 	uint8_t wmm_mode, value;
 	struct wlan_mlme_lfr_cfg *lfr = &mac_ctx->mlme_cfg->lfr;
-	struct cm_roam_values_copy config = {};
+	struct cm_roam_values_copy config;
 	bool ese_ver_present;
 	int8_t reg_max;
 	struct ps_global_info *ps_global_info = &mac_ctx->sme.ps_global_info;
@@ -3286,11 +2964,11 @@ lim_fill_pe_session(struct mac_context *mac_ctx, struct pe_session *session,
 	}
 	cb_mode = wlan_get_cb_mode(mac_ctx, session->curr_op_freq, ie_struct,
 				   session);
-
 	if (WLAN_REG_IS_24GHZ_CH_FREQ(bss_desc->chan_freq) &&
-	    wlan_cm_get_force_20mhz_in_24ghz(session->vdev))
+	    session->force_24ghz_in_ht20) {
 		cb_mode = PHY_SINGLE_CHANNEL_CENTERED;
-
+		pe_debug("force_24ghz_in_ht20 is set so set cbmode to 0");
+	}
 	status = wlan_get_rate_set(mac_ctx, ie_struct, session);
 	if (QDF_IS_STATUS_ERROR(status)) {
 		pe_err("Get rate failed vdev id %d", session->vdev_id);
@@ -3302,6 +2980,12 @@ lim_fill_pe_session(struct mac_context *mac_ctx, struct pe_session *session,
 	else
 		mac_ctx->mlme_cfg->feature_flags.enable_short_slot_time_11g =
 			mac_ctx->mlme_cfg->ht_caps.short_slot_time_enabled;
+
+	status = lim_check_and_validate_6g_ap(mac_ctx, bss_desc, ie_struct);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		status = QDF_STATUS_E_FAILURE;
+		goto send;
+	}
 
 	/*
 	 * Join timeout: if we find a BeaconInterval in the BssDescription,
@@ -3365,15 +3049,7 @@ lim_fill_pe_session(struct mac_context *mac_ctx, struct pe_session *session,
 				   HI_RSSI_SCAN_RSSI_DELTA, &temp);
 	hi_rssi_scan_rssi_delta = temp.uint_value;
 
-	/*
-	 * Firmware will take care of checking hi_scan rssi delta, take care of
-	 * legacy -> legacy hi-rssi roam also if this feature flag is
-	 * advertised.
-	 */
-	if (wlan_cm_is_self_mld_roam_supported(mac_ctx->psoc)) {
-		wlan_cm_set_disable_hi_rssi(mac_ctx->pdev, session->vdev_id,
-					    false);
-	} else if (WLAN_REG_IS_24GHZ_CH_FREQ(bss_desc->chan_freq) &&
+	if (WLAN_REG_IS_24GHZ_CH_FREQ(bss_desc->chan_freq) &&
 	    (abs(bss_desc->rssi) >
 	     (neighbor_lookup_threshold - hi_rssi_scan_rssi_delta))) {
 		pe_debug("Enabling HI_RSSI, rssi: %d lookup_th: %d, delta:%d",
@@ -3387,6 +3063,10 @@ lim_fill_pe_session(struct mac_context *mac_ctx, struct pe_session *session,
 		pe_debug("Disabling HI_RSSI, AP freq=%d, rssi=%d",
 			  bss_desc->chan_freq, bss_desc->rssi);
 	}
+
+	if (session->opmode == QDF_STA_MODE)
+		session->enable_bcast_probe_rsp =
+			mac_ctx->mlme_cfg->oce.enable_bcast_probe_rsp;
 
 	/* Store vendor specific IE for CISCO AP */
 	ie_len = (bss_desc->length + sizeof(bss_desc->length) -
@@ -3404,6 +3084,8 @@ lim_fill_pe_session(struct mac_context *mac_ctx, struct pe_session *session,
 	session->nwType = bss_desc->nwType;
 	session->enableAmpduPs =
 		mac_ctx->mlme_cfg->ht_caps.enable_ampdu_ps;
+	session->enableHtSmps = mac_ctx->mlme_cfg->ht_caps.enable_smps;
+	session->htSmpsvalue = mac_ctx->mlme_cfg->ht_caps.smps;
 	session->send_smps_action =
 		mac_ctx->roam.configParam.send_smps_action;
 	session->vhtCapability =
@@ -3437,7 +3119,6 @@ lim_fill_pe_session(struct mac_context *mac_ctx, struct pe_session *session,
 		session->ch_center_freq_seg0 = 0;
 		session->ch_width = CH_WIDTH_20MHZ;
 	}
-	session->ap_ch_width = session->ch_width;
 
 	if (IS_DOT11_MODE_HE(session->dot11mode)) {
 		lim_update_session_he_capable(mac_ctx, session);
@@ -3445,14 +3126,20 @@ lim_fill_pe_session(struct mac_context *mac_ctx, struct pe_session *session,
 	}
 
 	if (IS_DOT11_MODE_EHT(session->dot11mode)) {
-		lim_update_session_eht_capable(session, true);
-		lim_reset_self_ocv_caps(session);
+		lim_update_session_eht_capable(mac_ctx, session);
 		lim_copy_join_req_eht_cap(session);
 	}
 
 	/* Record if management frames need to be protected */
 	session->limRmfEnabled =
 		lim_get_vdev_rmf_capable(mac_ctx, session);
+
+	session->isFastRoamIniFeatureEnabled =
+		lim_is_fast_roam_enabled(mac_ctx, session->vdev);
+
+	session->isFastTransitionEnabled =
+				lim_is_ese_enabled(mac_ctx) ||
+				session->isFastRoamIniFeatureEnabled;
 
 	session->txLdpcIniFeatureEnabled =
 		mac_ctx->mlme_cfg->ht_caps.tx_ldpc_enable;
@@ -3476,10 +3163,7 @@ lim_fill_pe_session(struct mac_context *mac_ctx, struct pe_session *session,
 		&session->gLimCurrentBssUapsd,
 		&local_power_constraint, session, &is_pwr_constraint);
 
-	lim_disable_bformee_for_iot_ap(mac_ctx, session, bss_desc);
-
-	mlme_obj->reg_tpc_obj.is_power_constraint_abs =
-						!is_pwr_constraint;
+	mlme_obj->reg_tpc_obj.is_power_constraint_abs = !is_pwr_constraint;
 
 	if (wlan_reg_is_6ghz_chan_freq(bss_desc->chan_freq)) {
 		if (!ie_struct->Country.present)
@@ -3490,15 +3174,10 @@ lim_fill_pe_session(struct mac_context *mac_ctx, struct pe_session *session,
 				session->ap_defined_power_type_6g,
 				bss_desc->chan_freq);
 		if (QDF_IS_STATUS_ERROR(status)) {
-			if (req_fail_status_code)
-				*req_fail_status_code =
-					STATUS_PWR_CAPABILITY_NOT_VALID;
 			status = QDF_STATUS_E_NOSUPPORT;
 			goto send;
 		}
-
 		session->best_6g_power_type = power_type_6g;
-		mlme_set_best_6g_power_type(session->vdev, power_type_6g);
 
 		lim_iterate_triplets(ie_struct->Country);
 
@@ -3527,19 +3206,6 @@ lim_fill_pe_session(struct mac_context *mac_ctx, struct pe_session *session,
 		session->maxTxPower = lim_get_max_tx_power(mac_ctx, mlme_obj);
 		session->def_max_tx_pwr = session->maxTxPower;
 	}
-
-	/*
-	 * for mdm platform which QCA_NL80211_VENDOR_SUBCMD_LL_STATS_GET
-	 * will not call from android framework every 3 seconds, and tx
-	 * power will never update. So we use iw dev get tx power need
-	 * set maxTxPower non-zero value, that firmware can calc a non-zero
-	 * tx power, and update to host driver.
-	 */
-	if (LIM_IS_STA_ROLE(session) && session->maxTxPower == 0)
-		session->maxTxPower =
-			wlan_reg_get_channel_reg_power_for_freq(mac_ctx->pdev,
-							session->curr_op_freq);
-
 	session->limRFBand = lim_get_rf_band(session->curr_op_freq);
 
 	/* Initialize 11h Enable Flag */
@@ -3554,6 +3220,9 @@ lim_fill_pe_session(struct mac_context *mac_ctx, struct pe_session *session,
 	MTRACE(mac_trace(mac_ctx, TRACE_CODE_SME_STATE,
 			session->peSessionId,
 			session->limSmeState));
+
+	/* Enable MBSSID only for station */
+	session->is_mbssid_enabled = wma_is_mbssid_enabled();
 
 	/* Enable the spectrum management if this is a DFS channel */
 	if (session->country_info_present &&
@@ -3622,6 +3291,8 @@ lim_fill_pe_session(struct mac_context *mac_ctx, struct pe_session *session,
 	}
 
 	if (session->gLimCurrentBssUapsd) {
+		pe_debug("UAPSD flag for all AC - 0x%2x",
+			 session->gUapsdPerAcBitmask);
 		/* resetting the dynamic uapsd mask  */
 		session->gUapsdPerAcDeliveryEnableMask = 0;
 		session->gUapsdPerAcTriggerEnableMask = 0;
@@ -3802,7 +3473,7 @@ lim_is_rsn_profile(struct pe_session *session)
 	return false;
 }
 
-tAniEdType lim_get_encrypt_ed_type(int32_t ucast_cipher)
+static tAniEdType lim_get_encrypt_ed_type(int32_t ucast_cipher)
 {
 	if (ucast_cipher == -1)
 		return eSIR_ED_NONE;
@@ -3861,8 +3532,6 @@ lim_get_rsn_akm(uint32_t akm)
 		return ANI_AKM_TYPE_FILS_SHA384;
 	else if (QDF_HAS_PARAM(akm, WLAN_CRYPTO_KEY_MGMT_FILS_SHA256))
 		return ANI_AKM_TYPE_FILS_SHA256;
-	else if (QDF_HAS_PARAM(akm, WLAN_CRYPTO_KEY_MGMT_FT_SAE_EXT_KEY))
-		return ANI_AKM_TYPE_FT_SAE_EXT_KEY;
 	else if (QDF_HAS_PARAM(akm, WLAN_CRYPTO_KEY_MGMT_FT_SAE))
 		return ANI_AKM_TYPE_FT_SAE;
 	else if (QDF_HAS_PARAM(akm, WLAN_CRYPTO_KEY_MGMT_SAE))
@@ -3893,8 +3562,6 @@ lim_get_rsn_akm(uint32_t akm)
 		return ANI_AKM_TYPE_SUITEB_EAP_SHA384;
 	else if (QDF_HAS_PARAM(akm, WLAN_CRYPTO_KEY_MGMT_FT_IEEE8021X_SHA384))
 		return ANI_AKM_TYPE_FT_SUITEB_EAP_SHA384;
-	else if (QDF_HAS_PARAM(akm, WLAN_CRYPTO_KEY_MGMT_SAE_EXT_KEY))
-		return ANI_AKM_TYPE_SAE_EXT_KEY;
 	else
 		return ANI_AKM_TYPE_NONE;
 }
@@ -3955,66 +3622,6 @@ static inline void lim_update_pmksa_to_profile(struct wlan_objmgr_vdev *vdev,
 {
 }
 #endif
-
-/*
- * lim_is_non_default_rsnxe_cap_set() - Check if non-default userspace RSNXE
- * CAP is set
- *
- * @mac_ctx: pointer to mac contetx
- * @req: join request
- *
- * Return: Non default cap set
- */
-static inline bool
-lim_is_non_default_rsnxe_cap_set(struct mac_context *mac_ctx,
-				 struct cm_vdev_join_req *req)
-{
-	const uint8_t *rsnxe, *rsnxe_cap;
-	uint8_t cap_len = 0, cap_index;
-	uint32_t cap_mask;
-
-	rsnxe = wlan_get_ie_ptr_from_eid(WLAN_ELEMID_RSNXE,
-					 req->assoc_ie.ptr,
-					 req->assoc_ie.len);
-	if (!rsnxe)
-		return false;
-
-	rsnxe_cap = wlan_crypto_parse_rsnxe_ie(rsnxe, &cap_len);
-	if (!rsnxe_cap || (rsnxe[SIR_MAC_IE_LEN_OFFSET] > (cap_len + 1))) {
-		mlme_err("RSNXE caps not present/unknown caps present. Cap len %d",
-			 cap_len);
-		return true;
-	}
-
-	/*
-	 * Below is the definition of RSNXE capabilities defined
-	 * in (IEEE Std 802.11-2020, 9.4.2.241, Table 9-780).
-	 * The Extended RSN Capabilities field, except its first 4 bits, is a
-	 * bit field indicating the extended RSN capabilities being advertised
-	 * by the STA transmitting the element. The length of the Extended
-	 * RSN Capabilities field is a variable n, in octets, as indicated by
-	 * the first 4 bits in the field.
-	 * Let's consider a uint32_t cap_mask which can accommodate 28(32-4)
-	 * bits to check if those bits are set or not. This is to keep it
-	 * simple as current supported bits are only 11.
-	 * TODO: If spec supports more than this range in future, this needs to
-	 * be an array to hold the complete bitmap/bitmask.
-	 */
-	cap_mask = ~(0xF | WLAN_CRYPTO_RSNX_CAP_SAE_H2E |
-		     WLAN_CRYPTO_RSNX_CAP_SAE_PK |
-		     WLAN_CRYPTO_RSNX_CAP_SECURE_LTF |
-		     WLAN_CRYPTO_RSNX_CAP_SECURE_RTT |
-		     WLAN_CRYPTO_RSNX_CAP_URNM_MFPR);
-
-	/* Check if any other bits are set than cap_mask */
-	for (cap_index = 0; cap_index <= cap_len; cap_index++) {
-		if (rsnxe_cap[cap_index] & (cap_mask & 0xFF))
-			return true;
-		cap_mask >>= 8;
-	}
-
-	return false;
-}
 
 /*
  * lim_rebuild_rsnxe_cap() - Rebuild the RSNXE CAP for STA
@@ -4089,7 +3696,7 @@ lim_append_rsnxe_to_assoc_ie(struct cm_vdev_join_req *req,
 		     new_rsnxe[SIR_MAC_IE_LEN_OFFSET] +
 		     SIR_MAC_IE_TYPE_LEN_SIZE);
 	assoc_ie_len += new_rsnxe[SIR_MAC_IE_LEN_OFFSET] +
-			SIR_MAC_IE_TYPE_LEN_SIZE;
+				SIR_MAC_IE_TYPE_LEN_SIZE;
 
 	/* Replace the assoc ie with new assoc_ie */
 	qdf_mem_free(req->assoc_ie.ptr);
@@ -4104,9 +3711,8 @@ lim_strip_rsnx_ie(struct mac_context *mac_ctx,
 		  struct cm_vdev_join_req *req)
 {
 	int32_t akm;
-	uint8_t ap_rsnxe_len = 0, len = 0;
+	uint8_t len = 0;
 	uint8_t *rsnxe = NULL, *new_rsnxe = NULL;
-	uint8_t *ap_rsnxe = NULL;
 	QDF_STATUS status = QDF_STATUS_SUCCESS;
 
 	akm = wlan_crypto_get_param(session->vdev, WLAN_CRYPTO_PARAM_KEY_MGMT);
@@ -4129,31 +3735,7 @@ lim_strip_rsnx_ie(struct mac_context *mac_ctx,
 	 * legacy APs which don't support the RSNXE reject the
 	 * connection at EAPOL stage.
 	 *
-	 * Modify the RSNXE only when known capability bits are set.
-	 * i.e., don't strip when bits other than SAE_H2E, SAE_PK, SECURE_LTF,
-	 * SECURE_RTT, PROT_RANGE_NEGOTIOATION are set by userspace.
-	 *
 	 */
-	if (lim_is_non_default_rsnxe_cap_set(mac_ctx, req)) {
-		pe_debug("Do not strip RSNXE, unknown caps are set");
-		return status;
-	}
-
-	ap_rsnxe = util_scan_entry_rsnxe(req->entry);
-	if (!ap_rsnxe)
-		ap_rsnxe_len = 0;
-	else
-		ap_rsnxe_len = ap_rsnxe[SIR_MAC_IE_LEN_OFFSET];
-
-	/*
-	 * Do not modify userspace RSNXE if either:
-	 * a) AP supports RSNXE cap with more than 1 bytes
-	 * b) AP has zero length RSNXE.
-	 */
-
-	if (ap_rsnxe_len > 1 || (ap_rsnxe && ap_rsnxe_len == 0))
-		return QDF_STATUS_SUCCESS;
-
 	rsnxe = qdf_mem_malloc(WLAN_MAX_IE_LEN + SIR_MAC_IE_TYPE_LEN_SIZE);
 	if (!rsnxe)
 		return QDF_STATUS_E_FAILURE;
@@ -4162,49 +3744,21 @@ lim_strip_rsnx_ie(struct mac_context *mac_ctx,
 		     (uint16_t *)&req->assoc_ie.len, WLAN_ELEMID_RSNXE,
 		     ONE_BYTE, NULL, 0, rsnxe, WLAN_MAX_IE_LEN);
 
-	if (!rsnxe[SIR_MAC_IE_TYPE_OFFSET] || !rsnxe[SIR_MAC_IE_LEN_OFFSET])
+	if (!rsnxe[0])
 		goto end;
 
-	/*
-	 * Do not rebuild the RSNXE with length 1, if none of the caps are set
-	 * in the first octet. It leads to the creation of an empty RSNXE.
-	 */
-	if (!(rsnxe[2] & 0xF0)) {
-		pe_debug("None of the caps are set in 1st octet, strip RSNXE");
+	if (WLAN_CRYPTO_IS_WPA_WPA2(akm)) {
+		mlme_debug("Strip RSNXE as it is not supported by AP");
 		goto end;
 	}
 
-	switch (ap_rsnxe_len) {
-	case 0:
-		/*
-		 * AP doesn't broadcast RSNXE/invalid RSNXE:
-		 * For WPA2 - Strip the RSNXE
-		 * For WPA3 - Retain only SAE caps: H2E and PK in the 1st octet
-		 */
-		if (WLAN_CRYPTO_IS_WPA_WPA2(akm)) {
-			mlme_debug("Strip RSNXE as it is not supported by AP");
-			goto end;
-		}
-		if (WLAN_CRYPTO_IS_WPA3(akm)) {
-			len = 1;
-			goto rebuild_rsnxe;
-		}
-		break;
-	case 1:
-		/*
-		 * In some IOT cases, APs do not recognize more than 1 octet of
-		 * RSNXE. This leads to connectivity failures.
-		 * Therefore, restrict the self RSNXE to 1 octet if AP supports
-		 * only 1 octet
-		 */
+	if (WLAN_CRYPTO_IS_WPA3(akm)) {
 		len = 1;
 		goto rebuild_rsnxe;
-	default:
-		break;
 	}
 
-	pe_err("Error in handling RSNXE. Length AP: %d SELF: %d",
-	       ap_rsnxe_len, rsnxe[SIR_MAC_IE_LEN_OFFSET]);
+	pe_err("Error in handling RSNXE. RSNXE length : %d",
+	       rsnxe[SIR_MAC_IE_LEN_OFFSET]);
 	status = QDF_STATUS_E_FAILURE;
 	goto end;
 
@@ -4229,26 +3783,6 @@ end:
 	return status;
 }
 
-void
-lim_update_connect_rsn_ie(struct pe_session *session,
-			  uint8_t *rsn_ie_buf, struct wlan_crypto_pmksa *pmksa)
-{
-	uint8_t *rsn_ie_end;
-	uint16_t rsn_ie_len = 0;
-
-	rsn_ie_end = wlan_crypto_build_rsnie_with_pmksa(session->vdev,
-							rsn_ie_buf, pmksa);
-	if (!rsn_ie_end) {
-		pe_debug("Build RSN IE failed");
-		return;
-	}
-
-	rsn_ie_len = rsn_ie_end - rsn_ie_buf;
-	session->lim_join_req->rsnIE.length = rsn_ie_len;
-	qdf_mem_copy(session->lim_join_req->rsnIE.rsnIEdata,
-		     rsn_ie_buf, rsn_ie_len);
-}
-
 static QDF_STATUS
 lim_fill_rsn_ie(struct mac_context *mac_ctx, struct pe_session *session,
 		struct cm_vdev_join_req *req)
@@ -4256,6 +3790,7 @@ lim_fill_rsn_ie(struct mac_context *mac_ctx, struct pe_session *session,
 	QDF_STATUS status;
 	uint8_t *rsn_ie;
 	uint8_t rsn_ie_len = 0;
+	uint8_t *rsn_ie_end = NULL;
 	struct wlan_crypto_pmksa pmksa, *pmksa_peer;
 	struct bss_description *bss_desc;
 
@@ -4295,22 +3830,29 @@ lim_fill_rsn_ie(struct mac_context *mac_ctx, struct pe_session *session,
 		qdf_mem_copy(pmksa.cache_id,
 			     bss_desc->fils_info_element.cache_id,
 			     CACHE_ID_LEN);
-		pe_debug("FILS: vdev %d Cache id =0x%x 0x%x ssid: " QDF_SSID_FMT,
-			 session->vdev_id, pmksa.cache_id[0], pmksa.cache_id[1],
-			 QDF_SSID_REF(pmksa.ssid_len, pmksa.ssid));
+		pe_debug("FILS: Cache id =0x%x 0x%x", pmksa.cache_id[0],
+			 pmksa.cache_id[1]);
 	} else {
 		qdf_mem_copy(&pmksa.bssid, session->bssId, QDF_MAC_ADDR_SIZE);
-		/* For MLO connection, override BSSID with peer mldaddr */
-		lim_get_mld_peer(session->vdev, &pmksa.bssid);
 	}
 
 	pmksa_peer = wlan_crypto_get_peer_pmksa(session->vdev, &pmksa);
-	if (pmksa_peer)
-		pe_debug("PMKSA found");
+	if (!pmksa_peer)
+		pe_debug("FILS: vdev:%d Peer PMKSA not found ssid:%.*s cache_id_present:%d",
+			 session->vdev_id, pmksa.ssid_len, pmksa.ssid,
+			 bss_desc->fils_info_element.is_cache_id_present);
 
-	lim_update_connect_rsn_ie(session, rsn_ie, pmksa_peer);
+	/* TODO: Add support for Adaptive 11r connection */
+	rsn_ie_end = wlan_crypto_build_rsnie_with_pmksa(session->vdev, rsn_ie,
+							pmksa_peer);
+	if (rsn_ie_end)
+		rsn_ie_len = rsn_ie_end - rsn_ie;
+
+	session->lim_join_req->rsnIE.length = rsn_ie_len;
+	qdf_mem_copy(session->lim_join_req->rsnIE.rsnIEdata,
+		     rsn_ie, rsn_ie_len);
+
 	qdf_mem_free(rsn_ie);
-
 	/*
 	 * If a PMK cache is found for the BSSID, then
 	 * update the PMK in CSR session also as this
@@ -4447,14 +3989,13 @@ static void lim_fill_ml_info(struct cm_vdev_join_req *req,
 	struct mlo_partner_info *partner_info = NULL;
 
 	partner_info = &pe_join_req->partner_info;
-	if (!partner_info)
+	if (!partner_info) {
+		pe_err("Partner link info not present");
 		return;
-
+	}
 	num_links = req->partner_info.num_partner_links;
-	if (num_links > WLAN_UMAC_MLO_MAX_VDEVS)
-		num_links = WLAN_UMAC_MLO_MAX_VDEVS;
-
 	partner_info->num_partner_links = num_links;
+	pe_debug("MLO: num_links:%d", num_links);
 
 	for (idx = 0; idx < num_links; idx++) {
 		partner_info->partner_link_info[idx].link_id =
@@ -4462,62 +4003,18 @@ static void lim_fill_ml_info(struct cm_vdev_join_req *req,
 		qdf_copy_macaddr(
 			&partner_info->partner_link_info[idx].link_addr,
 			&req->partner_info.partner_link_info[idx].link_addr);
-		partner_info->partner_link_info[idx].chan_freq =
-			req->partner_info.partner_link_info[idx].chan_freq;
+		pe_debug("MLO: link_id:%d" QDF_MAC_ADDR_FMT,
+			 partner_info->partner_link_info[idx].link_id,
+			 QDF_MAC_ADDR_REF(partner_info->partner_link_info[idx].
+					  link_addr.bytes));
 	}
 	pe_join_req->assoc_link_id = req->assoc_link_id;
-}
-
-static void lim_copy_ml_partner_info_to_session(struct pe_session *session,
-						struct cm_vdev_join_req *req)
-{
-	session->ml_partner_info = req->partner_info;
-}
-
-void lim_set_emlsr_caps(struct mac_context *mac_ctx, struct pe_session *session)
-{
-	bool emlsr_cap, emlsr_allowed, emlsr_band_check, emlsr_enabled = false;
-	bool emlsr_aux_support = false;
-
-	/* Check if HW supports eMLSR mode */
-	emlsr_cap = policy_mgr_is_hw_emlsr_capable(mac_ctx->psoc);
-	if (!emlsr_cap)
-		return;
-
-	/* Check if vendor command chooses eMLSR mode */
-	wlan_mlme_get_emlsr_mode_enabled(mac_ctx->psoc, &emlsr_enabled);
-
-	/* Check if ML links are in 5 GHz + 6 GHz combination */
-	emlsr_band_check = lim_is_emlsr_band_supported(session);
-
-	emlsr_allowed = emlsr_cap && emlsr_enabled && emlsr_band_check;
-	emlsr_aux_support = emlsr_enabled && WLAN_EMLSR_ENABLE &&
-			     wlan_mlme_is_aux_emlsr_support(mac_ctx->psoc,
-							    WLAN_MLME_HW_MODE_MAX);
-
-	if (emlsr_allowed || emlsr_aux_support) {
-		wlan_vdev_obj_lock(session->vdev);
-		wlan_vdev_mlme_cap_set(session->vdev, WLAN_VDEV_C_EMLSR_CAP);
-		wlan_vdev_obj_unlock(session->vdev);
-	} else {
-		wlan_vdev_obj_lock(session->vdev);
-		wlan_vdev_mlme_cap_clear(session->vdev, WLAN_VDEV_C_EMLSR_CAP);
-		wlan_vdev_obj_unlock(session->vdev);
-	}
-
-	pe_debug("eMLSR vdev cap: %d", emlsr_allowed);
-	pe_debug("eMLSR aux support: %d", emlsr_aux_support);
 }
 #else
 static void lim_fill_ml_info(struct cm_vdev_join_req *req,
 			     struct join_req *pe_join_req)
 {
 }
-
-static void
-lim_copy_ml_partner_info_to_session(struct pe_session *session,
-				    struct cm_vdev_join_req *req)
-{}
 #endif
 
 static QDF_STATUS
@@ -4532,9 +4029,6 @@ lim_fill_session_params(struct mac_context *mac_ctx,
 	struct join_req *pe_join_req;
 	int32_t akm;
 	struct mlme_legacy_priv *mlme_priv;
-	uint32_t assoc_ie_len;
-	bool eht_capab;
-	enum wlan_status_code req_fail_status_code = STATUS_UNSPECIFIED_FAILURE;
 
 	ie_len = util_scan_entry_ie_len(req->entry);
 	bss_len = (uint16_t)(offsetof(struct bss_description,
@@ -4547,9 +4041,11 @@ lim_fill_session_params(struct mac_context *mac_ctx,
 
 	pe_join_req = session->lim_join_req;
 	bss_desc = &session->lim_join_req->bssDescription;
-	mgmt_txrx_frame_hex_dump(util_scan_entry_frame_ptr(req->entry),
-				 util_scan_entry_frame_len(req->entry),
-				 false);
+	pe_debug("Beacon/probe frame received:");
+	QDF_TRACE_HEX_DUMP(QDF_MODULE_ID_PE, QDF_TRACE_LEVEL_DEBUG,
+			   util_scan_entry_frame_ptr(req->entry),
+			   util_scan_entry_frame_len(req->entry));
+
 	status = wlan_fill_bss_desc_from_scan_entry(mac_ctx, bss_desc,
 						    req->entry);
 	if (QDF_IS_STATUS_ERROR(status)) {
@@ -4564,36 +4060,32 @@ lim_fill_session_params(struct mac_context *mac_ctx,
 	    QDF_HAS_PARAM(akm, WLAN_CRYPTO_KEY_MGMT_OWE) &&
 	    req->owe_trans_ssid.length) {
 		req->entry->ssid = req->owe_trans_ssid;
-		pe_debug("OWE transition ssid is " QDF_SSID_FMT,
-			 QDF_SSID_REF(req->entry->ssid.length,
-				      req->entry->ssid.ssid));
+		pe_debug("OWE transition ssid is %.*s", req->entry->ssid.length,
+			 req->entry->ssid.ssid);
 	}
 
 	/* Copy the SSID from req to session entry  */
 	session->ssId.length = req->entry->ssid.length;
 	qdf_mem_copy(session->ssId.ssId, req->entry->ssid.ssid,
 		     session->ssId.length);
+
+	session->force_24ghz_in_ht20 = req->force_24ghz_in_ht20;
 	session->ssidHidden = req->is_ssid_hidden;
 
-	status = lim_fill_pe_session(mac_ctx, session, bss_desc,
-				     &req_fail_status_code);
+	status = lim_fill_pe_session(mac_ctx, session, bss_desc);
 	if (QDF_IS_STATUS_ERROR(status)) {
 		pe_err("Failed to fill pe session vdev id %d",
 		       session->vdev_id);
 		qdf_mem_free(session->lim_join_req);
 		session->lim_join_req = NULL;
-		req->req_fail_status_code = req_fail_status_code;
 		return QDF_STATUS_E_FAILURE;
 	}
-
-	lim_copy_ml_partner_info_to_session(session, req);
 
 	pe_debug("Assoc IE len: %d", req->assoc_ie.len);
 	if (req->assoc_ie.len)
 		QDF_TRACE_HEX_DUMP(QDF_MODULE_ID_PE, QDF_TRACE_LEVEL_DEBUG,
 				   req->assoc_ie.ptr, req->assoc_ie.len);
 
-	assoc_ie_len = req->assoc_ie.len;
 	status = lim_fill_crypto_params(mac_ctx, session, req);
 	if (QDF_IS_STATUS_ERROR(status)) {
 		pe_err("Error in handling RSNXE");
@@ -4611,15 +4103,10 @@ lim_fill_session_params(struct mac_context *mac_ctx,
 						    NULL);
 	}
 
-	if (assoc_ie_len != req->assoc_ie.len) {
-		pe_debug("After stripping Assoc IE len: %d", req->assoc_ie.len);
-		if (req->assoc_ie.len)
-			QDF_TRACE_HEX_DUMP(QDF_MODULE_ID_PE,
-					   QDF_TRACE_LEVEL_DEBUG,
-					   req->assoc_ie.ptr,
-					   req->assoc_ie.len);
-	}
-
+	pe_debug("After stripping Assoc IE len: %d", req->assoc_ie.len);
+	if (req->assoc_ie.len)
+		QDF_TRACE_HEX_DUMP(QDF_MODULE_ID_PE, QDF_TRACE_LEVEL_DEBUG,
+				   req->assoc_ie.ptr, req->assoc_ie.len);
 	qdf_mem_copy(pe_join_req->addIEAssoc.addIEdata,
 		     req->assoc_ie.ptr, req->assoc_ie.len);
 	/* update assoc ie to cm */
@@ -4682,11 +4169,7 @@ lim_fill_session_params(struct mac_context *mac_ctx,
 		}
 	}
 
-	wlan_psoc_mlme_get_11be_capab(mac_ctx->psoc, &eht_capab);
-	if (eht_capab && wlan_vdev_mlme_is_mlo_vdev(session->vdev))
-		lim_fill_ml_info(req, pe_join_req);
-
-	lim_set_emlsr_caps(mac_ctx, session);
+	lim_fill_ml_info(req, pe_join_req);
 
 	return QDF_STATUS_SUCCESS;
 }
@@ -4722,20 +4205,23 @@ lim_cm_handle_join_req(struct cm_vdev_join_req *req)
 	if (QDF_IS_STATUS_ERROR(status))
 		goto fail;
 
-	lim_dump_session_info(mac_ctx, pe_session);
-	lim_dump_he_info(mac_ctx, pe_session);
-	lim_dump_eht_info(pe_session);
-
-	if (lim_connect_skip_join_for_gc(pe_session)) {
-		pe_session->beacon =
-			qdf_mem_malloc(util_scan_entry_frame_len(req->entry));
-		if (!pe_session->beacon)
-			goto fail;
-		pe_session->bcnLen = util_scan_entry_frame_len(req->entry);
-		qdf_mem_copy(pe_session->beacon,
-			     util_scan_entry_frame_ptr(req->entry),
-			     pe_session->bcnLen);
-	}
+	pe_debug("Freq %d width %d freq0 %d freq1 %d, Smps %d: mode %d action %d, nss 1x1 %d vdev_nss %d nss %d cbMode %d dot11mode %d subfer %d subfee %d csn %d is_cisco %d WPS %d OSEN %d fils %d akm %d",
+		 pe_session->curr_op_freq, pe_session->ch_width,
+		 pe_session->ch_center_freq_seg0,
+		 pe_session->ch_center_freq_seg1,
+		 pe_session->enableHtSmps, pe_session->htSmpsvalue,
+		 pe_session->send_smps_action, pe_session->supported_nss_1x1,
+		 pe_session->vdev_nss, pe_session->nss,
+		 pe_session->htSupportedChannelWidthSet,
+		 pe_session->dot11mode,
+		 pe_session->vht_config.su_beam_former,
+		 pe_session->vht_config.su_beam_formee,
+		 pe_session->vht_config.csnof_beamformer_antSup,
+		 pe_session->isCiscoVendorAP,
+		 pe_session->wps_registration,
+		 pe_session->isOSENConnection,
+		 lim_is_fils_connection(pe_session),
+		 pe_session->connected_akm);
 
 	status = lim_send_connect_req_to_mlm(pe_session);
 	if (QDF_IS_STATUS_ERROR(status)) {
@@ -4745,7 +4231,7 @@ lim_cm_handle_join_req(struct cm_vdev_join_req *req)
 	}
 
 	if (!wlan_vdev_mlme_is_mlo_link_vdev(pe_session->vdev))
-		lim_send_mlo_caps_ie(mac_ctx, pe_session->vdev,
+		lim_send_mlo_caps_ie(mac_ctx, pe_session,
 				     QDF_STA_MODE,
 				     pe_session->vdev_id);
 
@@ -4808,7 +4294,8 @@ static void lim_prepare_and_send_deauth(struct mac_context *mac_ctx,
 	deauth_req.vdev_id = req->req.vdev_id;
 	qdf_mem_copy(deauth_req.bssid.bytes, pe_session->bssId,
 		     QDF_MAC_ADDR_SIZE);
-	deauth_req.peer_macaddr = deauth_req.bssid;
+	deauth_req.bssid = deauth_req.bssid;
+	deauth_req.peer_macaddr = req->req.bssid;
 	deauth_req.reasonCode = req->req.reason_code;
 
 	msg.bodyptr = &deauth_req;
@@ -4837,8 +4324,6 @@ static void lim_prepare_and_send_disassoc(struct mac_context *mac_ctx,
 		disassoc_req.doNotSendOverTheAir = 1;
 		disassoc_req.reasonCode =
 					REASON_AUTHORIZED_ACCESS_LIMIT_REACHED;
-	} else if (req->req.source == CM_MLO_LINK_SWITCH_DISCONNECT) {
-		disassoc_req.doNotSendOverTheAir = 1;
 	}
 
 	msg.bodyptr = &disassoc_req;
@@ -4897,13 +4382,6 @@ static void lim_process_sb_disconnect_req(struct mac_context *mac_ctx,
 	struct scheduler_msg msg = {0};
 	struct disassoc_cnf disassoc_cnf = {0};
 
-	/* For SB disconnect smeState should be in Deauth state
-	 * One scenario where the smeState is not updated is when
-	 * AP sends deauth on link vdev and disconnect req is triggered
-	 */
-	if (pe_session->limSmeState == eLIM_SME_LINK_EST_STATE)
-		pe_session->limSmeState = eLIM_SME_WT_DEAUTH_STATE;
-
 	if (pe_session->limSmeState == eLIM_SME_WT_DEAUTH_STATE)
 		disassoc_cnf.messageType = eWNI_SME_DEAUTH_CNF;
 	else
@@ -4927,10 +4405,8 @@ struct pe_session *lim_get_disconnect_session(struct mac_context *mac_ctx,
 	uint8_t pe_session_id;
 
 	/* Try to find pe session with bssid */
-	session = pe_find_session_by_bssid_and_vdev_id(mac_ctx,
-						       req->req.bssid.bytes,
-						       req->req.vdev_id,
-						       &pe_session_id);
+	session = pe_find_session_by_bssid(mac_ctx, req->req.bssid.bytes,
+					   &pe_session_id);
 	/*
 	 * If bssid search fail try to find by vdev id, this can happen if
 	 * Roaming change the BSSID during disconnect was getting processed.
@@ -4950,7 +4426,7 @@ struct pe_session *lim_get_disconnect_session(struct mac_context *mac_ctx,
 	 * NB disconnect is received before reassoc can start OR reassoc failure
 	 * lead to disconnect, new AP's session will be idle in wait reassoc
 	 * state and vdev in INIT state, so cleanup the session and send
-	 * response of disconnect complete.
+	 * responce of disconnect complete.
 	 */
 	if (session &&
 	    QDF_IS_STATUS_SUCCESS(wlan_vdev_mlme_is_init_state(session->vdev))) {
@@ -4986,8 +4462,7 @@ lim_cm_handle_disconnect_req(struct wlan_cm_vdev_discon_req *req)
 	}
 
 	if (req->req.source == CM_PEER_DISCONNECT ||
-	    req->req.source == CM_SB_DISCONNECT ||
-	    req->req.source == CM_MLO_LINK_SWITCH_DISCONNECT)
+	    req->req.source == CM_SB_DISCONNECT)
 		lim_process_sb_disconnect_req(mac_ctx, pe_session, req);
 	else
 		lim_process_nb_disconnect_req(mac_ctx, pe_session, req);
@@ -5026,7 +4501,7 @@ static void wma_get_mld_info_sta(struct cm_peer_create_req *req,
 				 uint8_t **peer_mld_addr,
 				 bool *is_assoc_peer)
 {
-	if (!qdf_is_macaddr_zero(&req->mld_mac)) {
+	if (req) {
 		*peer_mld_addr = req->mld_mac.bytes;
 		*is_assoc_peer = req->is_assoc_peer;
 	} else {
@@ -5117,12 +4592,6 @@ static void lim_handle_reassoc_req(struct cm_vdev_join_req *req)
 					session_entry);
 		goto end;
 	}
-
-	if  (session_entry->lim_join_req) {
-		qdf_mem_free(session_entry->lim_join_req);
-		session_entry->lim_join_req = NULL;
-	}
-
 	session_entry->cm_id = req->cm_id;
 	ie_len = util_scan_entry_ie_len(req->entry);
 	bss_len = (uint16_t)(offsetof(struct bss_description,
@@ -5167,25 +4636,15 @@ static void lim_handle_reassoc_req(struct cm_vdev_join_req *req)
 	if (req->assoc_ie.len)
 		QDF_TRACE_HEX_DUMP(QDF_MODULE_ID_PE, QDF_TRACE_LEVEL_DEBUG,
 				   req->assoc_ie.ptr, req->assoc_ie.len);
+
+	lim_strip_rsnx_ie(mac_ctx, session_entry, req);
+
 	if (lim_is_rsn_profile(session_entry))
 		lim_fill_rsn_ie(mac_ctx, session_entry, req);
 	else if (lim_is_wpa_profile(session_entry))
 		lim_fill_wpa_ie(mac_ctx, session_entry, req);
 	else if (lim_is_wapi_profile(session_entry))
 		lim_fill_wapi_ie(mac_ctx, session_entry, req);
-
-	lim_strip_rsnx_ie(mac_ctx, session_entry, req);
-
-	if (lim_is_rsn_profile(session_entry) &&
-	    !util_scan_entry_rsnxe(req->entry)) {
-		pe_debug("Bss bcn has no RSNXE, strip if has");
-		status = lim_strip_ie(mac_ctx, req->assoc_ie.ptr,
-				      (uint16_t *)&req->assoc_ie.len,
-				      WLAN_ELEMID_RSNXE, ONE_BYTE,
-				      NULL, 0, NULL, 0);
-		if (QDF_IS_STATUS_ERROR(status))
-			pe_err("Strip RNSXE failed");
-	}
 
 	pe_debug("After stripping Assoc IE len: %d", req->assoc_ie.len);
 	if (req->assoc_ie.len)
@@ -5218,6 +4677,7 @@ static void lim_handle_reassoc_req(struct cm_vdev_join_req *req)
 			mac_ctx->mlme_cfg->vht_caps.vht_cap_info.enable_paid;
 		session_entry->enableVhtGid =
 			mac_ctx->mlme_cfg->vht_caps.vht_cap_info.enable_gid;
+		pe_debug("vht su bformer [%d]", session_entry->vht_config.su_beam_former);
 	}
 
 	if (session_entry->nss == 1)
@@ -5247,9 +4707,20 @@ static void lim_handle_reassoc_req(struct cm_vdev_join_req *req)
 					lim_enable_twt(mac_ctx, ie_struct);
 
 	qdf_mem_free(ie_struct);
+	pe_debug("vhtCapability: %d su_beam_formee: %d su_tx_bformer %d",
+		session_entry->vhtCapability,
+		session_entry->vht_config.su_beam_formee,
+		session_entry->vht_config.su_beam_former);
 
+	session_entry->enableHtSmps = mac_ctx->mlme_cfg->ht_caps.enable_smps;
+	session_entry->htSmpsvalue = mac_ctx->mlme_cfg->ht_caps.smps;
 	session_entry->send_smps_action =
 		mac_ctx->roam.configParam.send_smps_action;
+	pe_debug("enableHtSmps: %d htSmps: %d send action: %d supported nss 1x1: %d",
+		session_entry->enableHtSmps,
+		session_entry->htSmpsvalue,
+		session_entry->send_smps_action,
+		session_entry->supported_nss_1x1);
 	session_entry->lim_join_req = NULL;
 
 	/* Reassociate request is expected in link established state only. */
@@ -5280,10 +4751,6 @@ static void lim_handle_reassoc_req(struct cm_vdev_join_req *req)
 				ret_code = eSIR_SME_RESOURCES_UNAVAILABLE;
 				goto end;
 			}
-
-			lim_dump_session_info(mac_ctx, session_entry);
-			lim_dump_he_info(mac_ctx, session_entry);
-			lim_dump_eht_info(session_entry);
 
 			/* Update PE sessionId */
 			mlm_reassoc_req->sessionId = session_entry->peSessionId;
@@ -5366,6 +4833,10 @@ static void lim_handle_reassoc_req(struct cm_vdev_join_req *req)
 		}
 	}
 
+	if (session_entry->gLimCurrentBssUapsd)
+		pe_debug("UAPSD flag for all AC - 0x%2x",
+			session_entry->gUapsdPerAcBitmask);
+
 	mlm_reassoc_req = qdf_mem_malloc(sizeof(tLimMlmReassocReq));
 	if (!mlm_reassoc_req) {
 		ret_code = eSIR_SME_RESOURCES_UNAVAILABLE;
@@ -5417,10 +4888,6 @@ static void lim_handle_reassoc_req(struct cm_vdev_join_req *req)
 	MTRACE(mac_trace(mac_ctx, TRACE_CODE_SME_STATE, session_entry->peSessionId,
 			 session_entry->limSmeState));
 
-	lim_dump_session_info(mac_ctx, session_entry);
-	lim_dump_he_info(mac_ctx, session_entry);
-	lim_dump_eht_info(session_entry);
-
 	status = lim_send_reassoc_req(session_entry, mlm_reassoc_req);
 	if (QDF_IS_STATUS_ERROR(status)) {
 		qdf_mem_free(mlm_reassoc_req);
@@ -5465,8 +4932,7 @@ QDF_STATUS cm_process_reassoc_req(struct scheduler_msg *msg)
 
 static QDF_STATUS
 lim_fill_preauth_req_dot11_mode(struct mac_context *mac_ctx,
-				tpSirFTPreAuthReq req,
-				uint8_t vdev_id)
+				tpSirFTPreAuthReq req)
 {
 	QDF_STATUS status;
 	tDot11fBeaconIEs *ie_struct;
@@ -5482,14 +4948,8 @@ lim_fill_preauth_req_dot11_mode(struct mac_context *mac_ctx,
 		return QDF_STATUS_E_FAILURE;
 	}
 
-	self_dot11_mode = lim_get_self_dot11_mode(mac_ctx, QDF_STA_MODE,
-						  vdev_id);
-	/* if user set dot11 mode by cmd, need to do intersect first */
-	self_dot11_mode =
-		   lim_intersect_user_dot11_mode(mac_ctx, QDF_STA_MODE,
-						 vdev_id, self_dot11_mode);
-
-	bss_dot11_mode = lim_get_bss_dot11_mode(mac_ctx, bss_desc, ie_struct);
+	self_dot11_mode = lim_get_self_dot11_mode(mac_ctx, QDF_STA_MODE);
+	bss_dot11_mode = lim_get_bss_dot11_mode(bss_desc, ie_struct);
 
 	status = lim_get_intersected_dot11_mode_sta_ap(mac_ctx, self_dot11_mode,
 						       bss_dot11_mode,
@@ -5501,8 +4961,8 @@ lim_fill_preauth_req_dot11_mode(struct mac_context *mac_ctx,
 	}
 
 	req->dot11mode = intersected_mode;
-	pe_debug("vdev %d self dot11mode %d bss_dot11 mode %d intersected_mode %d",
-		 vdev_id, self_dot11_mode, bss_dot11_mode, intersected_mode);
+	pe_debug("self dot11mode %d bss_dot11 mode %d intersected_mode %d",
+		 self_dot11_mode, bss_dot11_mode, intersected_mode);
 
 	qdf_mem_free(ie_struct);
 	return status;
@@ -5550,14 +5010,14 @@ static QDF_STATUS lim_cm_handle_preauth_req(struct wlan_preauth_req *req)
 		goto end;
 	}
 
-	vdev_id = req->vdev_id;
 	preauth_req->pbssDescription = bss_desc;
-	status = lim_fill_preauth_req_dot11_mode(mac_ctx, preauth_req, vdev_id);
+	status = lim_fill_preauth_req_dot11_mode(mac_ctx, preauth_req);
 	if (QDF_IS_STATUS_ERROR(status)) {
 		pe_err("dot11mode doesn't get proper filling");
 		goto end;
 	}
 
+	vdev_id = req->vdev_id;
 	vdev = wlan_objmgr_get_vdev_by_id_from_pdev(mac_ctx->pdev, vdev_id,
 						    WLAN_MLME_CM_ID);
 	if (!vdev) {
@@ -5621,177 +5081,6 @@ QDF_STATUS cm_process_preauth_req(struct scheduler_msg *msg)
 }
 #endif
 
-#ifdef WLAN_FEATURE_11BE
-static uint16_t
-lim_get_punc_chan_bit_map(struct pe_session *session)
-{
-	if (session->eht_op.disabled_sub_chan_bitmap_present)
-		return *(uint16_t *)session->eht_op.disabled_sub_chan_bitmap;
-
-	return 0;
-}
-#else
-static inline uint16_t
-lim_get_punc_chan_bit_map(struct pe_session *session)
-{
-	return 0;
-}
-#endif
-
-/**
- * lim_get_eirp_320_power_from_tpe_ie() - To get eirp power for 320 MHZ
- * @tpe: transmit power env Ie advertised by AP
- *
- * Return: eirp power
- */
-static uint8_t
-lim_get_eirp_320_power_from_tpe_ie(tDot11fIEtransmit_power_env *tpe)
-{
-	uint8_t eirp_power_320_Mhz = 0;
-
-	/*
-	 * Don't consider 320 MHz EIRP power until AP advertises EIRP
-	 * powers till 160 MHz.
-	 */
-	if (tpe->max_tx_pwr_count < MAX_TX_PWR_COUNT_FOR_160MHZ) {
-		pe_debug("tx power count advertised by ap %d less than %d",
-			 tpe->max_tx_pwr_count, MAX_TX_PWR_COUNT_FOR_160MHZ);
-		return INVALID_TPE_POWER;
-	}
-
-	if (tpe->num_tx_power < MAX_NUM_TX_POWER_FOR_320MHZ)
-		return INVALID_TPE_POWER;
-
-	if (tpe->max_tx_pwr_interpret == LOCAL_EIRP)
-		eirp_power_320_Mhz =
-			tpe->ext_max_tx_power.ext_max_tx_power_local_eirp.max_tx_power_for_320;
-	else
-		eirp_power_320_Mhz =
-			tpe->ext_max_tx_power.ext_max_tx_power_reg_eirp.max_tx_power_for_320;
-
-	return eirp_power_320_Mhz;
-}
-
-/**
- * lim_update_ext_tpe_power() - To update ext max transmit power element
- * @mac: mac context
- * @session: pe session
- * @tpe: transmit power env Ie
- * @curr_freq: current freq
- * @tpe_updated: tpe power changed or not
- * @existing_pwr_count: no of existing pwr updated
- * @is_psd: is psd or not
- *
- * Return: no. of power updated
- */
-static uint8_t
-lim_update_ext_tpe_power(struct mac_context *mac, struct pe_session *session,
-			 tDot11fIEtransmit_power_env *tpe, qdf_freq_t curr_freq,
-			 bool *tpe_updated, uint8_t existing_pwr_count,
-			 const struct bonded_channel_freq *bonded_freq,
-			 bool is_psd)
-{
-	struct vdev_mlme_obj *vdev_mlme;
-	struct ch_params ch_params = {0};
-	qdf_freq_t curr_op_freq;
-	uint8_t total_psd_power = 0;
-	uint8_t ext_power_updated = 0;
-	uint8_t i, j;
-	uint8_t eirp_pwr = 0, psd_pwr = 0;
-	uint8_t ext_psd_count = 0;
-
-	vdev_mlme = wlan_vdev_mlme_get_cmpt_obj(session->vdev);
-	if (!vdev_mlme)
-		return 0;
-
-	ch_params.ch_width = CH_WIDTH_320MHZ;
-	curr_op_freq = session->curr_op_freq;
-	if (is_psd) {
-		if (tpe->max_tx_pwr_interpret == LOCAL_EIRP_PSD)
-			ext_psd_count =
-			tpe->ext_max_tx_power.ext_max_tx_power_local_psd.ext_count;
-		else
-			ext_psd_count =
-			tpe->ext_max_tx_power.ext_max_tx_power_reg_psd.ext_count;
-
-		if (existing_pwr_count >= MAX_NUM_PWR_LEVEL) {
-			pe_debug("already updated %d psd powers",
-				 existing_pwr_count);
-			return existing_pwr_count;
-		}
-
-		if (!ext_psd_count)  {
-			pe_debug("Ext psd count is 0");
-			return existing_pwr_count;
-		}
-
-		total_psd_power = existing_pwr_count + ext_psd_count;
-		if (total_psd_power > MAX_NUM_PWR_LEVEL) {
-			pe_debug("total powers greater than max %d",
-				 MAX_NUM_PWR_LEVEL);
-			return existing_pwr_count;
-		}
-		i = existing_pwr_count;
-		for (j = 0; j < ext_psd_count && i < total_psd_power; j++)
-		{
-			if (bonded_freq &&
-			    bonded_freq->start_freq <= curr_freq &&
-			    bonded_freq->end_freq >= curr_freq) {
-				/*
-				 * Above set of freq already added via legacy
-				 * TPE IE power. So skip all frequencies till
-				 * last freq of bonded channel pair.
-				 */
-				curr_freq = bonded_freq->end_freq + 20;
-			}
-
-			if (tpe->max_tx_pwr_interpret == LOCAL_EIRP_PSD)
-				psd_pwr =
-					tpe->ext_max_tx_power.ext_max_tx_power_local_psd.max_tx_psd_power[j];
-			else
-				psd_pwr =
-					tpe->ext_max_tx_power.ext_max_tx_power_reg_psd.max_tx_psd_power[j];
-
-			/* Don't add punctured power in tpe power array */
-			if (psd_pwr == PUNCTURED_CHAN_POWER) {
-				pe_debug("%d is punctured freq", curr_freq);
-				curr_freq += 20;
-				continue;
-			}
-
-			if (vdev_mlme->reg_tpc_obj.tpe[i] != psd_pwr ||
-			    vdev_mlme->reg_tpc_obj.frequency[i] != curr_freq)
-					*tpe_updated = true;
-
-			vdev_mlme->reg_tpc_obj.frequency[i] = curr_freq;
-			vdev_mlme->reg_tpc_obj.tpe[i] = psd_pwr;
-			curr_freq += 20;
-			i++;
-		}
-		ext_power_updated = i;
-
-	} else {
-		eirp_pwr = lim_get_eirp_320_power_from_tpe_ie(tpe);
-		if (eirp_pwr == INVALID_TPE_POWER)
-			return 0;
-		i = lim_get_num_pwr_levels(false, CH_WIDTH_320MHZ) - 1;
-
-		wlan_reg_set_channel_params_for_pwrmode(
-				mac->pdev, curr_op_freq, 0,
-				&ch_params, REG_CURRENT_PWR_MODE);
-
-		if (vdev_mlme->reg_tpc_obj.tpe[i] != eirp_pwr ||
-		    vdev_mlme->reg_tpc_obj.frequency[i] !=
-							ch_params.mhz_freq_seg0)
-			*tpe_updated = true;
-
-		vdev_mlme->reg_tpc_obj.frequency[i] = ch_params.mhz_freq_seg0;
-		vdev_mlme->reg_tpc_obj.tpe[i] = eirp_pwr;
-		ext_power_updated = 1;
-	}
-	return ext_power_updated;
-}
-
 static uint8_t lim_get_num_tpe_octets(uint8_t max_transmit_power_count)
 {
 	if (!max_transmit_power_count)
@@ -5805,31 +5094,19 @@ void lim_parse_tpe_ie(struct mac_context *mac, struct pe_session *session,
 		      tDot11fIEhe_op *he_op, bool *has_tpe_updated)
 {
 	struct vdev_mlme_obj *vdev_mlme;
-	uint8_t i, local_tpe_count = 0, reg_tpe_count = 0, num_octets = 0;
+	uint8_t i, local_tpe_count = 0, reg_tpe_count = 0, num_octets;
 	uint8_t psd_index = 0, non_psd_index = 0;
 	uint8_t bw_num;
-	uint16_t bw_val, ch_width = 0;
-	qdf_freq_t curr_op_freq, curr_freq = 0;
+	uint16_t bw_val, ch_width;
+	qdf_freq_t curr_op_freq, curr_freq;
 	enum reg_6g_client_type client_mobility_type;
 	struct ch_params ch_params = {0};
-	tDot11fIEtransmit_power_env single_tpe, local_tpe, reg_tpe;
+	tDot11fIEtransmit_power_env single_tpe;
 	/*
 	 * PSD is power spectral density, incoming TPE could contain
 	 * non PSD info, or PSD info, or both, so need to keep track of them
 	 */
-	bool non_psd_set = false, psd_set = false;
-	bool both_tpe_present = false;
-	bool local_eirp_set = false, local_psd_set = false;
-	bool reg_eirp_set = false, reg_psd_set = false;
-	uint8_t local_eirp_idx = 0, local_psd_idx = 0;
-	uint8_t reg_eirp_idx = 0, reg_psd_idx = 0;
-	uint8_t min_count = 0;
-	uint8_t ext_power_updated = 0, eirp_power = 0;
-	uint8_t expect_num;
-	uint16_t puncture_bit_map = 0;
-	const struct bonded_channel_freq *bonded_freq;
-	const struct bonded_channel_freq *bonded_freq_non_ext;
-	enum phy_ch_width ch_width_non_ext;
+	bool use_local_tpe, non_psd_set = false, psd_set = false;
 
 	vdev_mlme = wlan_vdev_mlme_get_cmpt_obj(session->vdev);
 	if (!vdev_mlme)
@@ -5860,38 +5137,43 @@ void lim_parse_tpe_ie(struct mac_context *mac, struct pe_session *session,
 		}
 	}
 
-	if (!reg_tpe_count && !local_tpe_count)
+	if (!reg_tpe_count && !local_tpe_count) {
+		pe_debug("No TPEs found in beacon IE");
 		return;
-	else if (reg_tpe_count && local_tpe_count)
-		both_tpe_present = true;
+	} else if (!reg_tpe_count) {
+		use_local_tpe = true;
+	} else if (!local_tpe_count) {
+		use_local_tpe = false;
+	} else {
+		use_local_tpe = wlan_mlme_is_local_tpe_pref(mac->psoc);
+	}
 
 	for (i = 0; i < num_tpe_ies; i++) {
 		single_tpe = tpe_ies[i];
 		if (single_tpe.present &&
 		    (single_tpe.max_tx_pwr_category == client_mobility_type)) {
-			if (single_tpe.max_tx_pwr_interpret == LOCAL_EIRP) {
-				non_psd_index = i;
-				non_psd_set = true;
-				local_eirp_idx = non_psd_index;
-				local_eirp_set = non_psd_set;
-			} else if (single_tpe.max_tx_pwr_interpret ==
-				   LOCAL_EIRP_PSD) {
-				psd_index = i;
-				psd_set = true;
-				local_psd_idx = psd_index;
-				local_psd_set = psd_set;
-			} else if (single_tpe.max_tx_pwr_interpret ==
-				   REGULATORY_CLIENT_EIRP) {
-				non_psd_index = i;
-				non_psd_set = true;
-				reg_eirp_idx = non_psd_index;
-				reg_eirp_set = non_psd_set;
-			} else if (single_tpe.max_tx_pwr_interpret ==
-				   REGULATORY_CLIENT_EIRP_PSD) {
-				psd_index = i;
-				psd_set = true;
-				reg_psd_idx = psd_index;
-				reg_psd_set = psd_set;
+			if (use_local_tpe) {
+				if (single_tpe.max_tx_pwr_interpret ==
+				    LOCAL_EIRP) {
+					non_psd_index = i;
+					non_psd_set = true;
+				}
+				if (single_tpe.max_tx_pwr_interpret ==
+				    LOCAL_EIRP_PSD) {
+					psd_index = i;
+					psd_set = true;
+				}
+			} else {
+				if (single_tpe.max_tx_pwr_interpret ==
+				    REGULATORY_CLIENT_EIRP) {
+					non_psd_index = i;
+					non_psd_set = true;
+				}
+				if (single_tpe.max_tx_pwr_interpret ==
+				    REGULATORY_CLIENT_EIRP_PSD) {
+					psd_index = i;
+					psd_set = true;
+				}
 			}
 		}
 	}
@@ -5901,17 +5183,6 @@ void lim_parse_tpe_ie(struct mac_context *mac, struct pe_session *session,
 
 	if (non_psd_set && !psd_set) {
 		single_tpe = tpe_ies[non_psd_index];
-		if (single_tpe.max_tx_pwr_count >
-		    MAX_TX_PWR_COUNT_FOR_160MHZ) {
-			pe_debug("Invalid max tx pwr count: %d",
-				 single_tpe.max_tx_pwr_count);
-			single_tpe.max_tx_pwr_count =
-				MAX_TX_PWR_COUNT_FOR_160MHZ;
-		}
-		expect_num = lim_get_num_pwr_levels(false, session->ch_width);
-		single_tpe.max_tx_pwr_count =
-			QDF_MIN(single_tpe.max_tx_pwr_count, expect_num - 1);
-
 		vdev_mlme->reg_tpc_obj.is_psd_power = false;
 		vdev_mlme->reg_tpc_obj.eirp_power = 0;
 		bw_num = sizeof(get_next_higher_bw) /
@@ -5925,17 +5196,12 @@ void lim_parse_tpe_ie(struct mac_context *mac, struct pe_session *session,
 					single_tpe.max_tx_pwr_count + 1;
 
 		ch_params.ch_width = CH_WIDTH_20MHZ;
-		/*
-		 * Update tpe power till 160 MHZ, 320 MHZ power will be
-		 * advertised via ext_max_tx_power param of TPE IE.
-		 */
+
 		for (i = 0; i < single_tpe.max_tx_pwr_count + 1 &&
-		     (ch_params.ch_width != CH_WIDTH_320MHZ); i++) {
-			wlan_reg_set_channel_params_for_pwrmode(
-							mac->pdev,
-							curr_op_freq, 0,
-							&ch_params,
-							REG_CURRENT_PWR_MODE);
+		     (ch_params.ch_width != CH_WIDTH_INVALID); i++) {
+			wlan_reg_set_channel_params_for_freq(mac->pdev,
+							     curr_op_freq, 0,
+							     &ch_params);
 			if (vdev_mlme->reg_tpc_obj.tpe[i] !=
 			    single_tpe.tx_power[i] ||
 			    vdev_mlme->reg_tpc_obj.frequency[i] !=
@@ -5948,85 +5214,18 @@ void lim_parse_tpe_ie(struct mac_context *mac, struct pe_session *session,
 				ch_params.ch_width =
 					get_next_higher_bw[ch_params.ch_width];
 		}
-
-		if (ch_params.ch_width == CH_WIDTH_320MHZ) {
-			ext_power_updated =
-				lim_update_ext_tpe_power(
-						mac, session, &single_tpe,
-						curr_freq, has_tpe_updated,
-						0, NULL, false);
-			vdev_mlme->reg_tpc_obj.num_pwr_levels +=
-							ext_power_updated;
-		}
-	}
-	puncture_bit_map = lim_get_punc_chan_bit_map(session);
-
-	if (psd_set && puncture_bit_map) {
-		single_tpe = tpe_ies[psd_index];
-		vdev_mlme->reg_tpc_obj.is_psd_power = true;
-
-		num_octets =
-			lim_get_num_tpe_octets(single_tpe.max_tx_pwr_count);
-
-		vdev_mlme->reg_tpc_obj.num_pwr_levels = num_octets;
-
-		bonded_freq = wlan_reg_get_bonded_chan_entry(
-					curr_op_freq, session->ch_width, 0);
-
-		ch_width_non_ext = single_tpe.max_tx_pwr_count - 1;
-
-		bonded_freq_non_ext = wlan_reg_get_bonded_chan_entry(
-					curr_op_freq, ch_width_non_ext, 0);
-		if (!bonded_freq_non_ext) {
-			pe_debug("tx pwr count don't match with any chan pair");
-			puncture_bit_map = 0;
-			goto non_punctured_psd_update;
-		}
-
-		curr_freq = bonded_freq_non_ext->start_freq;
-		for (i = 0; i < num_octets &&
-		     curr_freq <= bonded_freq_non_ext->end_freq; i++) {
-			if (vdev_mlme->reg_tpc_obj.tpe[i] !=
-			    single_tpe.tx_power[i] ||
-			    vdev_mlme->reg_tpc_obj.frequency[i] != curr_freq)
-				*has_tpe_updated = true;
-			vdev_mlme->reg_tpc_obj.frequency[i] = curr_freq;
-			curr_freq += 20;
-			vdev_mlme->reg_tpc_obj.tpe[i] = single_tpe.tx_power[i];
-		}
-
-		curr_freq = bonded_freq->start_freq;
-		ext_power_updated = lim_update_ext_tpe_power(
-					mac, session, &single_tpe, curr_freq,
-					has_tpe_updated, num_octets,
-					bonded_freq_non_ext, true);
-
-		vdev_mlme->reg_tpc_obj.num_pwr_levels = ext_power_updated;
 	}
 
-non_punctured_psd_update:
-	if (psd_set && !puncture_bit_map) {
+	if (psd_set) {
 		single_tpe = tpe_ies[psd_index];
-		if (single_tpe.max_tx_pwr_count >
-		    MAX_TX_PWR_COUNT_FOR_160MHZ_PSD) {
-			pe_debug("Invalid max tx pwr count psd: %d",
-				 single_tpe.max_tx_pwr_count);
-			single_tpe.max_tx_pwr_count =
-				MAX_TX_PWR_COUNT_FOR_160MHZ_PSD;
-		}
-		expect_num = lim_get_num_pwr_levels(true, session->ch_width);
-
 		vdev_mlme->reg_tpc_obj.is_psd_power = true;
 		num_octets =
 			lim_get_num_tpe_octets(single_tpe.max_tx_pwr_count);
-		num_octets = QDF_MIN(num_octets, expect_num);
-
 		vdev_mlme->reg_tpc_obj.num_pwr_levels = num_octets;
 
 		ch_params.ch_width = session->ch_width;
-		wlan_reg_set_channel_params_for_pwrmode(mac->pdev, curr_op_freq,
-							0, &ch_params,
-							REG_CURRENT_PWR_MODE);
+		wlan_reg_set_channel_params_for_freq(mac->pdev, curr_op_freq, 0,
+						     &ch_params);
 
 		if (ch_params.mhz_freq_seg1)
 			curr_freq = ch_params.mhz_freq_seg1 - bw_val / 2 + 10;
@@ -6065,58 +5264,13 @@ non_punctured_psd_update:
 							single_tpe.tx_power[i];
 			}
 		}
-			ext_power_updated =
-			lim_update_ext_tpe_power(mac, session, &single_tpe,
-						 curr_freq, has_tpe_updated,
-						 num_octets, NULL, true);
-			vdev_mlme->reg_tpc_obj.num_pwr_levels =
-							ext_power_updated;
 	}
 
 	if (non_psd_set) {
 		single_tpe = tpe_ies[non_psd_index];
 		vdev_mlme->reg_tpc_obj.eirp_power =
 			single_tpe.tx_power[single_tpe.max_tx_pwr_count];
-		/*
-		 * If a valid eirp power is received in 320 MHZ via ext element
-		 * then update eirp power with received eirp.
-		 */
-		if (session->ch_width == CH_WIDTH_320MHZ) {
-			eirp_power =
-				lim_get_eirp_320_power_from_tpe_ie(&single_tpe);
-			if (eirp_power != INVALID_TPE_POWER)
-				vdev_mlme->reg_tpc_obj.eirp_power = eirp_power;
-		}
 		vdev_mlme->reg_tpc_obj.is_psd_power = false;
-	}
-
-	if (both_tpe_present) {
-		pe_debug("Local: eirp: %d psd: %d, Regulatory: eirp: %d psd %d",
-			 local_eirp_set, local_psd_set, reg_eirp_set,
-			 reg_psd_set);
-		if (local_eirp_set && reg_eirp_set) {
-			local_tpe = tpe_ies[local_eirp_idx];
-			reg_tpe = tpe_ies[reg_eirp_idx];
-		} else if (local_psd_set && reg_psd_set) {
-			local_tpe = tpe_ies[local_psd_idx];
-			reg_tpe = tpe_ies[reg_psd_idx];
-		} else {
-			return;
-		}
-
-		min_count = QDF_MIN(local_tpe.max_tx_pwr_count,
-				    reg_tpe.max_tx_pwr_count);
-		for (i = 0; i < min_count + 1; i++) {
-			if (vdev_mlme->reg_tpc_obj.tpe[i] !=
-			    QDF_MIN(local_tpe.tx_power[i], reg_tpe.tx_power[i]))
-				*has_tpe_updated = true;
-			vdev_mlme->reg_tpc_obj.tpe[i] =
-						QDF_MIN(local_tpe.tx_power[i],
-							reg_tpe.tx_power[i]);
-			pe_debug("TPE: Local: %d, Reg: %d, power updated: %d",
-				 local_tpe.tx_power[i], reg_tpe.tx_power[i],
-				 *has_tpe_updated);
-		}
 	}
 }
 
@@ -6146,31 +5300,6 @@ void lim_process_tpe_ie_from_beacon(struct mac_context *mac,
 		pe_debug("warnings (0x%08x, %d bytes):", status, buf_len);
 	}
 
-	status = lim_strip_and_decode_eht_op(buf, buf_len, &bcn_ie->eht_op,
-					     bcn_ie->VHTOperation,
-					     bcn_ie->he_op,
-					     bcn_ie->HTInfo);
-	if (status != QDF_STATUS_SUCCESS) {
-		pe_err("Failed to extract eht op");
-		return;
-	}
-
-	status = lim_strip_and_decode_eht_cap(buf, buf_len, &bcn_ie->eht_cap,
-					      bcn_ie->he_cap,
-					      session->curr_op_freq, false);
-	if (status != QDF_STATUS_SUCCESS) {
-		pe_err("Failed to extract eht cap");
-		return;
-	}
-
-	status = lim_strip_and_decode_tpe_ie(buf, buf_len,
-					     bcn_ie->transmit_power_env,
-					     &bcn_ie->num_transmit_power_env);
-	if (status != QDF_STATUS_SUCCESS) {
-		pe_err("Failed to extract TPE IE");
-		return;
-	}
-
 	lim_parse_tpe_ie(mac, session, bcn_ie->transmit_power_env,
 			 bcn_ie->num_transmit_power_env, &bcn_ie->he_op,
 			 has_tpe_updated);
@@ -6196,11 +5325,8 @@ uint32_t lim_get_num_pwr_levels(bool is_psd,
 		case CH_WIDTH_160MHZ:
 			num_pwr_levels = 8;
 			break;
-		case CH_WIDTH_320MHZ:
-			num_pwr_levels = 16;
-			break;
 		default:
-			pe_err_rl("Invalid channel width");
+			pe_err("Invalid channel width");
 			return 0;
 		}
 	} else {
@@ -6217,11 +5343,8 @@ uint32_t lim_get_num_pwr_levels(bool is_psd,
 		case CH_WIDTH_160MHZ:
 			num_pwr_levels = 4;
 			break;
-		case CH_WIDTH_320MHZ:
-			num_pwr_levels = 5;
-			break;
 		default:
-			pe_err_rl("Invalid channel width");
+			pe_err("Invalid channel width");
 			return 0;
 		}
 	}
@@ -6258,12 +5381,11 @@ void lim_calculate_tpc(struct mac_context *mac,
 	bool is_tpe_present = false, is_6ghz_freq = false;
 	uint8_t i = 0;
 	int8_t max_tx_power;
-	uint16_t reg_max = 0, reg_psd_pwr_max = 0;
-	uint16_t tx_power_within_bw = 0, psd_power_within_bw = 0;
+	uint16_t reg_max = 0, psd_power = 0;
 	uint16_t local_constraint, bw_val = 0;
 	uint32_t num_pwr_levels, ap_power_type_6g = 0;
 	qdf_freq_t oper_freq, start_freq = 0;
-	struct ch_params ch_params = {0};
+	struct ch_params ch_params;
 	struct vdev_mlme_obj *mlme_obj;
 	int8_t tpe_power;
 	bool skip_tpe = false;
@@ -6286,9 +5408,8 @@ void lim_calculate_tpc(struct mac_context *mac,
 
 	ch_params.ch_width = session->ch_width;
 	/* start frequency calculation */
-	wlan_reg_set_channel_params_for_pwrmode(mac->pdev, oper_freq, 0,
-						&ch_params,
-						REG_CURRENT_PWR_MODE);
+	wlan_reg_set_channel_params_for_freq(mac->pdev, oper_freq, 0,
+					     &ch_params);
 	if (ch_params.mhz_freq_seg1)
 		start_freq = ch_params.mhz_freq_seg1 - bw_val / 2 + 10;
 	else
@@ -6321,20 +5442,8 @@ void lim_calculate_tpc(struct mac_context *mac,
 		num_pwr_levels = mlme_obj->reg_tpc_obj.num_pwr_levels;
 		is_psd_power = mlme_obj->reg_tpc_obj.is_psd_power;
 	} else {
-		/**
-		 * Set is_psd_power based on reg channel list if it is a 6 GHz
-		 * channel and TPE IE is absent.
-		 */
-		if (is_6ghz_freq)
-			is_psd_power = wlan_reg_is_6g_psd_power(mac->pdev);
 		num_pwr_levels = lim_get_num_pwr_levels(is_psd_power,
 							session->ch_width);
-	}
-
-	if (num_pwr_levels > MAX_NUM_PWR_LEVELS) {
-		pe_debug("reset num_pwr_levels %d to MAX_NUM_PWR_LEVELS %d",
-			 num_pwr_levels, MAX_NUM_PWR_LEVELS);
-		num_pwr_levels = MAX_NUM_PWR_LEVELS;
 	}
 
 	ch_params.ch_width = CH_WIDTH_20MHZ;
@@ -6348,13 +5457,11 @@ void lim_calculate_tpc(struct mac_context *mac,
 					wlan_reg_get_client_power_for_connecting_ap(
 					mac->pdev, ap_power_type_6g,
 					mlme_obj->reg_tpc_obj.frequency[i],
-					is_psd_power, &reg_max,
-					&reg_psd_pwr_max);
+					is_psd_power, &reg_max, &psd_power);
 				} else {
 					wlan_reg_get_client_power_for_connecting_ap(
 					mac->pdev, ap_power_type_6g, oper_freq,
-					is_psd_power, &reg_max,
-					&reg_psd_pwr_max);
+					is_psd_power, &reg_max, &psd_power);
 				}
 			}
 		} else {
@@ -6363,86 +5470,50 @@ void lim_calculate_tpc(struct mac_context *mac,
 				mlme_obj->reg_tpc_obj.frequency[i] =
 						start_freq + (20 * i);
 			} else {
-				/* Use operating frequency to fetch EIRP pwr */
-				mlme_obj->reg_tpc_obj.frequency[i] = oper_freq;
+				wlan_reg_set_channel_params_for_freq(
+					mac->pdev, oper_freq, 0, &ch_params);
+				mlme_obj->reg_tpc_obj.frequency[i] =
+					ch_params.mhz_freq_seg0;
+				if (ch_params.ch_width != CH_WIDTH_INVALID)
+					ch_params.ch_width =
+						get_next_higher_bw[ch_params.ch_width];
 			}
 			if (is_6ghz_freq) {
 				if (LIM_IS_STA_ROLE(session)) {
 					wlan_reg_get_client_power_for_connecting_ap
 					(mac->pdev, ap_power_type_6g,
 					 mlme_obj->reg_tpc_obj.frequency[i],
-					 is_psd_power, &reg_max,
-					 &reg_psd_pwr_max);
+					 is_psd_power, &reg_max, &psd_power);
 				} else {
-					if (wlan_reg_decide_6ghz_power_within_bw_for_freq(
-							mac->pdev, oper_freq,
-							session->ch_width,
-							&is_psd_power,
-							&tx_power_within_bw,
-							&psd_power_within_bw,
-							&ap_power_type_6g,
-							REG_BEST_PWR_MODE,
-							NO_SCHANS_PUNC) ==
-							QDF_STATUS_SUCCESS) {
-						pe_debug("get pwr attr from secondary list");
-						reg_max = tx_power_within_bw;
-						reg_psd_pwr_max =
-							psd_power_within_bw;
-					} else {
-						wlan_reg_get_cur_6g_ap_pwr_type(
+					wlan_reg_get_cur_6g_ap_pwr_type(
 							mac->pdev,
 							&ap_power_type_6g);
-						wlan_reg_get_6g_chan_ap_power(
-							mac->pdev,
-							mlme_obj->reg_tpc_obj.
-							frequency[i],
-							&is_psd_power,
-							&reg_max,
-							&reg_psd_pwr_max);
-					}
+					wlan_reg_get_6g_chan_ap_power(
+					mac->pdev,
+					mlme_obj->reg_tpc_obj.frequency[i],
+					&is_psd_power, &reg_max, &psd_power);
 				}
 			}
 		}
-		/* Check for regulatory channel power. If it is zero due to
-		 * invalid frequency or other inputs, then assign the regulatory
-		 * power of operating frequency to reg_max.
-		 */
-		if (reg_max) {
-			mlme_obj->reg_tpc_obj.reg_max[i] = reg_max;
-		} else {
-			pe_debug("Reg power due to invalid freq: %d",
-				 mlme_obj->reg_tpc_obj.frequency[i]);
-			reg_max = mlme_obj->reg_tpc_obj.reg_max[0];
-			mlme_obj->reg_tpc_obj.reg_max[i] = reg_max;
-		}
-
+		mlme_obj->reg_tpc_obj.reg_max[i] = reg_max;
 		mlme_obj->reg_tpc_obj.chan_power_info[i].chan_cfreq =
 					mlme_obj->reg_tpc_obj.frequency[i];
 
 		/* max tx power calculation */
 		max_tx_power = mlme_obj->reg_tpc_obj.reg_max[i];
-
-		local_constraint = mlme_obj->reg_tpc_obj.ap_constraint_power;
-		pe_debug("local constraint: %d power constraint absolute %d",
-			 local_constraint,
-			 mlme_obj->reg_tpc_obj.is_power_constraint_abs);
-
-		if (is_psd_power) {
-			max_tx_power = reg_psd_pwr_max;
-		} else if (mlme_obj->reg_tpc_obj.is_power_constraint_abs) {
-			if (!local_constraint) {
-				pe_debug("ignore abs ap constraint power 0!");
-				max_tx_power = reg_max;
-			} else {
+		/* If AP local power constraint is present */
+		if (mlme_obj->reg_tpc_obj.ap_constraint_power) {
+			local_constraint =
+				mlme_obj->reg_tpc_obj.ap_constraint_power;
+			pe_debug("local constraint: %d power constraint absolute: %d",
+				 local_constraint,
+				 mlme_obj->reg_tpc_obj.is_power_constraint_abs);
+			if (mlme_obj->reg_tpc_obj.is_power_constraint_abs)
 				max_tx_power = QDF_MIN(reg_max,
 						       local_constraint);
-			}
-		} else {
-			max_tx_power = reg_max - local_constraint;
-			if (!max_tx_power)
-				max_tx_power = reg_max;
+			else
+				max_tx_power = reg_max - local_constraint;
 		}
-
 		/* If TPE is present */
 		if (is_tpe_present && !skip_tpe) {
 			if (!is_psd_power && mlme_obj->reg_tpc_obj.eirp_power)
@@ -6460,79 +5531,32 @@ void lim_calculate_tpc(struct mac_context *mac,
 			pe_debug("TPE: %d", tpe_power);
 		}
 
+		/** If firmware updated max tx power is non zero,
+		 * then allocate the min of firmware updated ap tx
+		 * power and max power derived from above mentioned
+		 * parameters.
+		 */
+		if (mlme_obj->mgmt.generic.tx_pwrlimit)
+			max_tx_power =
+				QDF_MIN(max_tx_power, (int8_t)
+					mlme_obj->mgmt.generic.tx_pwrlimit);
+		else
+			pe_err("HW power limit from FW is zero");
 		mlme_obj->reg_tpc_obj.chan_power_info[i].tx_power =
 						(uint8_t)max_tx_power;
 
-		pe_debug("freq: %d reg power: %d, max_tx_power(eirp/psd): %d",
-			 mlme_obj->reg_tpc_obj.frequency[i], reg_max,
-			 mlme_obj->reg_tpc_obj.chan_power_info[i].tx_power);
+		pe_debug("freq: %d max_tx_power: %d",
+			 mlme_obj->reg_tpc_obj.frequency[i], max_tx_power);
 	}
 
 	mlme_obj->reg_tpc_obj.num_pwr_levels = num_pwr_levels;
 	mlme_obj->reg_tpc_obj.eirp_power = reg_max;
 	mlme_obj->reg_tpc_obj.power_type_6g = ap_power_type_6g;
-	mlme_obj->reg_tpc_obj.is_psd_power = is_psd_power;
 
-	if (LIM_IS_AP_ROLE(session) && is_psd_power)
-		wlan_mlme_set_sap_psd_for_20mhz(session->vdev,
-						(uint8_t)reg_psd_pwr_max);
-
-	pe_debug("num_pwr_levels: %d, is_psd_power: %d, total eirp_power: %d, ap_pwr_type: %d",
-		 num_pwr_levels, is_psd_power, reg_max, ap_power_type_6g);
+	pe_debug("num_pwr_levels: %d, is_psd_power: %d, total eirp_power: %d, ap_pwr_type: %d tx_pwrlimit: %d",
+		 num_pwr_levels, is_psd_power, reg_max, ap_power_type_6g,
+		 mlme_obj->mgmt.generic.tx_pwrlimit);
 }
-
-/**
- * lim_mlo_sap_validate_and_update_ra() - Validate peer address for ML SAP
- * management frames.
- * @session: pe_session
- * @peer_addr: address of the peer
- *
- * Check if address pointed by @peer_addr is MLD of the client,
- * if so, replace the address with link address of the client
- * to send the management packet over the air.
- *
- * Return: void
- */
-#ifdef WLAN_FEATURE_11BE_MLO
-static void lim_mlo_sap_validate_and_update_ra(struct pe_session *session,
-					       struct qdf_mac_addr *peer_addr)
-{
-	uint8_t i;
-	struct wlan_mlo_dev_context *ml_ctx;
-	struct wlan_mlo_peer_list *mlo_peer_list;
-	struct wlan_mlo_peer_context *ml_peer;
-	struct wlan_mlo_link_peer_entry *link_peer;
-
-	if (!wlan_vdev_mlme_is_mlo_ap(session->vdev))
-		return;
-
-	ml_ctx = session->vdev->mlo_dev_ctx;
-	mlo_peer_list = &ml_ctx->mlo_peer_list;
-
-	ml_peerlist_lock_acquire(mlo_peer_list);
-	ml_peer = mlo_get_mlpeer(ml_ctx, peer_addr);
-	if (!ml_peer) {
-		ml_peerlist_lock_release(mlo_peer_list);
-		return;
-	}
-
-	for (i = 0; i < MAX_MLO_LINK_PEERS; i++) {
-		link_peer = &ml_peer->peer_list[i];
-		if (link_peer->is_primary &&
-		    !qdf_is_macaddr_equal(peer_addr, &link_peer->link_addr)) {
-			qdf_copy_macaddr(peer_addr, &link_peer->link_addr);
-			break;
-		}
-	}
-	ml_peerlist_lock_release(mlo_peer_list);
-}
-#else
-static inline void
-lim_mlo_sap_validate_and_update_ra(struct pe_session *session,
-				   struct qdf_mac_addr *peer_addr)
-{
-}
-#endif
 
 bool send_disassoc_frame = 1;
 /**
@@ -6563,7 +5587,6 @@ static void __lim_process_sme_disassoc_req(struct mac_context *mac,
 	struct pe_session *pe_session = NULL;
 	uint8_t sessionId;
 	uint8_t smesessionId;
-	struct qdf_mac_addr mld_addr = QDF_MAC_ADDR_ZERO_INIT;
 
 	if (!msg_buf) {
 		pe_err("Buffer is Pointing to NULL");
@@ -6587,9 +5610,8 @@ static void __lim_process_sme_disassoc_req(struct mac_context *mac,
 		return;
 	}
 
-	pe_session = pe_find_session_by_bssid_and_vdev_id(mac,
+	pe_session = pe_find_session_by_bssid(mac,
 				smeDisassocReq.bssid.bytes,
-				smeDisassocReq.sessionId,
 				&sessionId);
 	if (!pe_session) {
 		pe_err("session does not exist for bssid " QDF_MAC_ADDR_FMT,
@@ -6690,11 +5712,6 @@ static void __lim_process_sme_disassoc_req(struct mac_context *mac,
 		break;
 
 	case eLIM_AP_ROLE:
-		/* Check if MAC address is MLD of the client and
-		 * change it to primary link address to send OTA.
-		 */
-		lim_mlo_sap_validate_and_update_ra(
-				pe_session, &smeDisassocReq.peer_macaddr);
 		break;
 
 	default:
@@ -6734,7 +5751,6 @@ sendDisassoc:
 	if (pe_session)
 		lim_send_sme_disassoc_ntf(mac,
 					  smeDisassocReq.peer_macaddr.bytes,
-					  (uint8_t *)mld_addr.bytes,
 					  retCode,
 					  disassocTrigger,
 					  1, smesessionId,
@@ -6742,7 +5758,6 @@ sendDisassoc:
 	else
 		lim_send_sme_disassoc_ntf(mac,
 					  smeDisassocReq.peer_macaddr.bytes,
-					  (uint8_t *)mld_addr.bytes,
 					  retCode, disassocTrigger, 1,
 					  smesessionId, NULL);
 
@@ -6771,9 +5786,8 @@ void __lim_process_sme_disassoc_cnf(struct mac_context *mac, uint32_t *msg_buf)
 
 	qdf_mem_copy(&smeDisassocCnf, msg_buf, sizeof(smeDisassocCnf));
 
-	pe_session = pe_find_session_by_bssid_and_vdev_id(mac,
+	pe_session = pe_find_session_by_bssid(mac,
 				smeDisassocCnf.bssid.bytes,
-				smeDisassocCnf.vdev_id,
 				&sessionId);
 	if (!pe_session) {
 		pe_err("session does not exist for bssid " QDF_MAC_ADDR_FMT,
@@ -6941,9 +5955,8 @@ static void __lim_process_sme_deauth_req(struct mac_context *mac_ctx,
 	 * We need to get a session first but we don't even know
 	 * if the message is correct.
 	 */
-	session_entry = pe_find_session_by_bssid_and_vdev_id(mac_ctx,
+	session_entry = pe_find_session_by_bssid(mac_ctx,
 					sme_deauth_req.bssid.bytes,
-					sme_deauth_req.vdev_id,
 					&session_id);
 	if (!session_entry) {
 		pe_err("session does not exist for bssid " QDF_MAC_ADDR_FMT,
@@ -7047,11 +6060,6 @@ static void __lim_process_sme_deauth_req(struct mac_context *mac_ctx,
 		}
 		break;
 	case eLIM_AP_ROLE:
-		/* Check if MAC address is MLD of the client and
-		 * change it to primary link address to send OTA.
-		 */
-		lim_mlo_sap_validate_and_update_ra(
-				session_entry, &sme_deauth_req.peer_macaddr);
 		break;
 	default:
 		pe_err("received unexpected SME_DEAUTH_REQ for role %X",
@@ -7140,8 +6148,9 @@ void lim_send_stop_bss_failure_resp(struct mac_context *mac_ctx,
 
 	MTRACE(mac_trace(mac_ctx, TRACE_CODE_SME_STATE, session->peSessionId,
 			  session->limSmeState));
-	lim_send_stop_bss_response(mac_ctx, session->vdev_id,
-				   eSIR_SME_STOP_BSS_FAILURE);
+
+	lim_send_sme_rsp(mac_ctx, eWNI_SME_STOP_BSS_RSP,
+			 eSIR_SME_STOP_BSS_FAILURE, session->smeSessionId);
 }
 
 static void lim_flush_all_peer_from_serialization_queue(
@@ -7214,7 +6223,7 @@ void lim_delete_all_peers(struct pe_session *session)
 		if (!sta_ds)
 			continue;
 		lim_mlo_notify_peer_disconn(session, sta_ds);
-		status = lim_del_sta(mac_ctx, sta_ds, false, session);
+		status = lim_del_sta(mac_ctx, sta_ds, true, session);
 		if (QDF_STATUS_SUCCESS == status) {
 			lim_delete_dph_hash_entry(mac_ctx, sta_ds->staAddr,
 						  sta_ds->assocId, session);
@@ -7314,24 +6323,29 @@ __lim_handle_sme_stop_bss_request(struct mac_context *mac, uint32_t *msg_buf)
 	struct stop_bss_req stop_bss_req;
 	tLimSmeStates prevState;
 	struct pe_session *pe_session;
-	struct qdf_mac_addr bssid;
-	uint8_t vdev_id;
-	uint8_t session_id;
+	uint8_t smesessionId;
+	uint8_t sessionId;
 
 	qdf_mem_copy(&stop_bss_req, msg_buf, sizeof(stop_bss_req));
-	vdev_id = stop_bss_req.vdev_id;
-	wlan_mlme_get_mac_vdev_id(mac->pdev, vdev_id, &bssid);
+	smesessionId = stop_bss_req.sessionId;
 
-	pe_session = pe_find_session_by_bssid(mac, bssid.bytes,
-					       &session_id);
-	if (!pe_session) {
-		pe_err("session does not exist for bssid " QDF_MAC_ADDR_FMT,
-		       QDF_MAC_ADDR_REF(bssid.bytes));
-		lim_send_stop_bss_response(mac, vdev_id,
-					   eSIR_SME_INVALID_PARAMETERS);
+	if (!lim_is_sme_stop_bss_req_valid(msg_buf)) {
+		pe_warn("received invalid SME_STOP_BSS_REQ message");
+		/* Send Stop BSS response to host */
+		lim_send_sme_rsp(mac, eWNI_SME_STOP_BSS_RSP,
+				 eSIR_SME_INVALID_PARAMETERS, smesessionId);
 		return;
 	}
 
+	pe_session = pe_find_session_by_bssid(mac,
+				stop_bss_req.bssid.bytes,
+				&sessionId);
+	if (!pe_session) {
+		pe_err("session does not exist for given BSSID");
+		lim_send_sme_rsp(mac, eWNI_SME_STOP_BSS_RSP,
+				 eSIR_SME_INVALID_PARAMETERS, smesessionId);
+		return;
+	}
 #ifdef FEATURE_WLAN_DIAG_SUPPORT_LIM    /* FEATURE_WLAN_DIAG_SUPPORT */
 	lim_diag_event_report(mac, WLAN_PE_DIAG_STOP_BSS_REQ_EVENT, pe_session,
 			      0, 0);
@@ -7349,13 +6363,17 @@ __lim_handle_sme_stop_bss_request(struct mac_context *mac, uint32_t *msg_buf)
 			GET_LIM_SYSTEM_ROLE(pe_session));
 		lim_print_sme_state(mac, LOGE, pe_session->limSmeState);
 		/* / Send Stop BSS response to host */
-		lim_send_stop_bss_response(mac, vdev_id,
-					   eSIR_SME_UNEXPECTED_REQ_RESULT_CODE);
+		lim_send_sme_rsp(mac, eWNI_SME_STOP_BSS_RSP,
+				 eSIR_SME_UNEXPECTED_REQ_RESULT_CODE,
+				 smesessionId);
 		return;
 	}
 
 	if (LIM_IS_AP_ROLE(pe_session))
 		lim_wpspbc_close(mac, pe_session);
+
+	pe_debug("RECEIVED STOP_BSS_REQ with reason code=%d",
+		stop_bss_req.reasonCode);
 
 	prevState = pe_session->limSmeState;
 	pe_session->limPrevSmeState = prevState;
@@ -7365,8 +6383,8 @@ __lim_handle_sme_stop_bss_request(struct mac_context *mac, uint32_t *msg_buf)
 		       (mac, TRACE_CODE_SME_STATE, pe_session->peSessionId,
 		       pe_session->limSmeState));
 
-	pe_session->smeSessionId = vdev_id;
-	pe_session->stop_bss_reason = 0;
+	pe_session->smeSessionId = smesessionId;
+	pe_session->stop_bss_reason = stop_bss_req.reasonCode;
 
 	if (!LIM_IS_NDI_ROLE(pe_session)) {
 		/* Free the buffer allocated in START_BSS_REQ */
@@ -7393,12 +6411,12 @@ __lim_handle_sme_stop_bss_request(struct mac_context *mac, uint32_t *msg_buf)
  * @pMsg: Message from SME
  *
  * Wrapper for the function __lim_handle_sme_stop_bss_request
- * This message will be deferred until softmac come out of
+ * This message will be defered until softmac come out of
  * scan mode. Message should be handled even if we have
  * detected radar in the current operating channel.
  *
  * Return: true - If we consumed the buffer
- *         false - If have deferred the message.
+ *         false - If have defered the message.
  */
 
 static bool __lim_process_sme_stop_bss_req(struct mac_context *mac,
@@ -7414,8 +6432,8 @@ void lim_process_sme_del_bss_rsp(struct mac_context *mac,
 	SET_LIM_PROCESS_DEFD_MESGS(mac, true);
 	dph_hash_table_init(mac, &pe_session->dph.dphHashTable);
 	lim_delete_pre_auth_list(mac);
-	lim_send_stop_bss_response(mac, pe_session->vdev_id,
-				   eSIR_SME_SUCCESS);
+	lim_send_sme_rsp(mac, eWNI_SME_STOP_BSS_RSP, eSIR_SME_SUCCESS,
+			 pe_session->smeSessionId);
 	return;
 }
 
@@ -7440,7 +6458,6 @@ void __lim_process_sme_assoc_cnf_new(struct mac_context *mac_ctx, uint32_t msg_t
 	struct pe_session *session_entry = NULL;
 	uint8_t session_id;
 	tpSirAssocReq assoc_req;
-	struct qdf_mac_addr mld_addr = QDF_MAC_ADDR_ZERO_INIT;
 
 	if (!msg_buf) {
 		pe_err("msg_buf is NULL");
@@ -7470,18 +6487,15 @@ void __lim_process_sme_assoc_cnf_new(struct mac_context *mac_ctx, uint32_t msg_t
 	sta_ds = dph_get_hash_entry(mac_ctx, assoc_cnf.aid,
 			&session_entry->dph.dphHashTable);
 	if (!sta_ds) {
-		pe_err("Rcvd invalid msg %X due to no STA ctx, aid %d, peer "QDF_MAC_ADDR_FMT,
-		       msg_type, assoc_cnf.aid,
-		       QDF_MAC_ADDR_REF(assoc_cnf.peer_macaddr.bytes));
+		pe_err("Rcvd invalid msg %X due to no STA ctx, aid %d, peer",
+				msg_type, assoc_cnf.aid);
+		lim_print_mac_addr(mac_ctx, assoc_cnf.peer_macaddr.bytes, LOGE);
 
 		/*
 		 * send a DISASSOC_IND message to WSM to make sure
 		 * the state in WSM and LIM is the same
 		 */
-		lim_send_sme_disassoc_ntf(
-				mac_ctx,
-				assoc_cnf.peer_macaddr.bytes,
-				(uint8_t *)mld_addr.bytes,
+		lim_send_sme_disassoc_ntf(mac_ctx, assoc_cnf.peer_macaddr.bytes,
 				eSIR_SME_STA_NOT_ASSOCIATED,
 				eLIM_PEER_ENTITY_DISASSOC, assoc_cnf.aid,
 				session_entry->smeSessionId,
@@ -7491,9 +6505,9 @@ void __lim_process_sme_assoc_cnf_new(struct mac_context *mac_ctx, uint32_t msg_t
 	if (qdf_mem_cmp((uint8_t *)sta_ds->staAddr,
 				(uint8_t *) assoc_cnf.peer_macaddr.bytes,
 				QDF_MAC_ADDR_SIZE)) {
-		pe_debug("peerMacAddr mismatched for aid %d, peer "QDF_MAC_ADDR_FMT,
-			 assoc_cnf.aid,
-			 QDF_MAC_ADDR_REF(assoc_cnf.peer_macaddr.bytes));
+		pe_debug("peerMacAddr mismatched for aid %d, peer ",
+				assoc_cnf.aid);
+		lim_print_mac_addr(mac_ctx, assoc_cnf.peer_macaddr.bytes, LOGD);
 		goto end;
 	}
 
@@ -7502,13 +6516,14 @@ void __lim_process_sme_assoc_cnf_new(struct mac_context *mac_ctx, uint32_t msg_t
 		 (msg_type != eWNI_SME_ASSOC_CNF)) ||
 		((sta_ds->mlmStaContext.subType == LIM_REASSOC) &&
 		 (msg_type != eWNI_SME_ASSOC_CNF))) {
-		pe_debug("peer " QDF_MAC_ADDR_FMT " not in WT_ASSOC_CNF_STATE, for aid %d, sta mlmstate %d",
-			 QDF_MAC_ADDR_REF(assoc_cnf.peer_macaddr.bytes),
-			 assoc_cnf.aid, sta_ds->mlmStaContext.mlmState);
+		pe_debug("not in MLM_WT_ASSOC_CNF_STATE, for aid %d, peer"
+			"StaD mlmState: %d",
+			assoc_cnf.aid, sta_ds->mlmStaContext.mlmState);
+		lim_print_mac_addr(mac_ctx, assoc_cnf.peer_macaddr.bytes, LOGD);
 		goto end;
 	}
 	/*
-	 * Deactivate/delete CNF_WAIT timer since ASSOC_CNF
+	 * Deactivate/delet CNF_WAIT timer since ASSOC_CNF
 	 * has been received
 	 */
 	pe_debug("Received SME_ASSOC_CNF. Delete Timer");
@@ -7525,8 +6540,6 @@ void __lim_process_sme_assoc_cnf_new(struct mac_context *mac_ctx, uint32_t msg_t
 			eLIM_MLM_LINK_ESTABLISHED_STATE;
 		sta_ds->mlmStaContext.owe_ie = assoc_cnf.owe_ie;
 		sta_ds->mlmStaContext.owe_ie_len = assoc_cnf.owe_ie_len;
-		sta_ds->mlmStaContext.ft_ie = assoc_cnf.ft_ie;
-		sta_ds->mlmStaContext.ft_ie_len = assoc_cnf.ft_ie_len;
 		pe_debug("sending Assoc Rsp frame to STA assoc id=%d, tx cb %d",
 			 sta_ds->assocId, assoc_cnf.need_assoc_rsp_tx_cb);
 		lim_send_assoc_rsp_mgmt_frame(
@@ -7537,8 +6550,6 @@ void __lim_process_sme_assoc_cnf_new(struct mac_context *mac_ctx, uint32_t msg_t
 					assoc_cnf.need_assoc_rsp_tx_cb);
 		sta_ds->mlmStaContext.owe_ie = NULL;
 		sta_ds->mlmStaContext.owe_ie_len = 0;
-		sta_ds->mlmStaContext.ft_ie = NULL;
-		sta_ds->mlmStaContext.ft_ie_len = 0;
 		goto end;
 	} else {
 		uint8_t add_pre_auth_context = true;
@@ -7582,7 +6593,6 @@ end:
 		session_entry->parsedAssocReq[sta_ds->assocId] = NULL;
 	}
 	qdf_mem_free(assoc_cnf.owe_ie);
-	qdf_mem_free(assoc_cnf.ft_ie);
 }
 
 static void
@@ -8093,36 +7103,6 @@ lim_process_sme_cfg_action_frm_in_tb_ppdu(struct mac_context *mac_ctx,
 	lim_send_action_frm_tb_ppdu_cfg(mac_ctx, msg->vdev_id, msg->cfg);
 }
 
-static void
-lim_process_sme_send_vdev_pause(struct mac_context *mac_ctx,
-				struct sme_vdev_pause *msg)
-{
-	struct pe_session *session;
-	uint16_t vdev_pause_dur_ms;
-
-	if (!msg) {
-		pe_err("Buffer is NULL");
-		return;
-	}
-
-	session = pe_find_session_by_vdev_id(mac_ctx, msg->session_id);
-	if (!session) {
-		pe_warn("Session does not exist for given BSSID");
-		return;
-	}
-
-	if (!(wlan_vdev_mlme_get_opmode(session->vdev) == QDF_STA_MODE) &&
-	    wlan_vdev_mlme_is_mlo_vdev(session->vdev)) {
-		pe_err("vdev is not ML STA");
-		return;
-	}
-
-	vdev_pause_dur_ms = session->beaconParams.beaconInterval *
-						msg->vdev_pause_duration;
-	wlan_mlo_send_vdev_pause(mac_ctx->psoc, session->vdev,
-				 msg->session_id, vdev_pause_dur_ms);
-}
-
 static void lim_process_sme_update_config(struct mac_context *mac_ctx,
 					  struct update_config *msg)
 {
@@ -8331,8 +7311,8 @@ static void __lim_process_sme_set_ht2040_mode(struct mac_context *mac,
 				pSetHT2040Mode->bssid.bytes,
 				&sessionId);
 	if (!pe_session) {
-		pe_debug("Session does not exist for given BSSID: "QDF_MAC_ADDR_FMT,
-			 QDF_MAC_ADDR_REF(pSetHT2040Mode->bssid.bytes));
+		pe_debug("Session does not exist for given BSSID");
+		lim_print_mac_addr(mac, pSetHT2040Mode->bssid.bytes, LOGD);
 		return;
 	}
 
@@ -8437,9 +7417,6 @@ static void __lim_process_report_message(struct mac_context *mac,
 		break;
 	case eWNI_SME_BEACON_REPORT_RESP_XMIT_IND:
 		rrm_process_beacon_report_xmit(mac, pMsg->bodyptr);
-		break;
-	case eWNI_SME_CHAN_LOAD_REPORT_RESP_XMIT_IND:
-		rrm_process_chan_load_report_xmit(mac, pMsg->bodyptr);
 		break;
 	default:
 		pe_err("Invalid msg type: %d", pMsg->type);
@@ -8651,12 +7628,6 @@ static void __lim_process_send_disassoc_frame(struct mac_context *mac_ctx,
 		return;
 	}
 
-	/* Check if MAC address is MLD of the client and
-	 * change it to primary link address to send OTA.
-	 */
-	lim_mlo_sap_validate_and_update_ra(
-			session_entry, (struct qdf_mac_addr *)req->peer_mac);
-
 	pe_debug("msg_type %d len %d vdev_id %d mac: " QDF_MAC_ADDR_FMT " reason %d wait_for_ack %d",
 		 req->msg_type, req->length,  req->vdev_id,
 		 QDF_MAC_ADDR_REF(req->peer_mac), req->reason, req->wait_for_ack);
@@ -8702,7 +7673,7 @@ static void lim_set_pdev_ht_ie(struct mac_context *mac_ctx, uint8_t pdev_id,
 		}
 		*ie_params->ie_ptr = WLAN_ELEMID_HTCAP_ANA;
 		*(ie_params->ie_ptr + 1) = ie_params->ie_len - 2;
-		lim_set_ht_caps(mac_ctx, ie_params->ie_ptr,
+		lim_set_ht_caps(mac_ctx, NULL, ie_params->ie_ptr,
 				ie_params->ie_len);
 
 		if (NSS_1x1_MODE == i) {
@@ -8772,7 +7743,8 @@ static void lim_set_pdev_vht_ie(struct mac_context *mac_ctx, uint8_t pdev_id,
 		}
 		*ie_params->ie_ptr = WLAN_ELEMID_VHTCAP;
 		*(ie_params->ie_ptr + 1) = ie_params->ie_len - 2;
-		lim_set_vht_caps(mac_ctx, ie_params->ie_ptr, ie_params->ie_len);
+		lim_set_vht_caps(mac_ctx, NULL, ie_params->ie_ptr,
+				ie_params->ie_len);
 
 		if (NSS_1x1_MODE == i) {
 			p_ie = wlan_get_ie_ptr_from_eid(DOT11F_EID_VHTCAPS,
@@ -8832,8 +7804,8 @@ static void lim_process_set_vdev_ies_per_band(struct mac_context *mac_ctx,
 
 	pe_debug("rcvd set vdev ie per band req vdev_id = %d",
 		p_msg->vdev_id);
-
-	if (lim_send_ies_per_band(mac_ctx, p_msg->vdev_id,
+	/* intentionally using NULL here so that self capabilty are sent */
+	if (lim_send_ies_per_band(mac_ctx, NULL, p_msg->vdev_id,
 				  p_msg->dot11_mode, p_msg->device_mode) !=
 	    QDF_STATUS_SUCCESS)
 		pe_err("Unable to send HT/VHT Cap to FW");
@@ -8991,7 +7963,6 @@ static void lim_process_sme_disassoc_req(struct mac_context *mac_ctx,
 	struct disassoc_req disassoc_req;
 	struct pe_session *session;
 	uint8_t session_id;
-	struct qdf_mac_addr mld_addr = QDF_MAC_ADDR_ZERO_INIT;
 
 	qdf_mem_copy(&disassoc_req, msg->bodyptr, sizeof(struct disassoc_req));
 
@@ -9003,7 +7974,6 @@ static void lim_process_sme_disassoc_req(struct mac_context *mac_ctx,
 		       QDF_MAC_ADDR_REF(disassoc_req.bssid.bytes));
 		lim_send_sme_disassoc_ntf(mac_ctx,
 					  disassoc_req.peer_macaddr.bytes,
-					  mld_addr.bytes,
 					  eSIR_SME_INVALID_PARAMETERS,
 					  eLIM_HOST_DISASSOC, 1,
 					  disassoc_req.sessionId, NULL);
@@ -9039,208 +8009,6 @@ static void lim_process_sme_deauth_req(struct mac_context *mac_ctx,
 	}
 
 	__lim_process_sme_deauth_req(mac_ctx, (uint32_t *)msg->bodyptr);
-}
-
-void lim_send_bcn_rsp(struct mac_context *mac_ctx, tpSendbeaconParams rsp)
-{
-	if (!rsp) {
-		pe_err("rsp is NULL");
-		return;
-	}
-
-	/* Success case response is sent from beacon_tx completion/timeout */
-	if (rsp->reason == REASON_CH_WIDTH_UPDATE &&
-	    QDF_IS_STATUS_SUCCESS(rsp->status))
-		return;
-
-	pe_debug("Send beacon resp status %d for reason %d",
-		 rsp->status, rsp->reason);
-
-	lim_nss_or_ch_width_update_rsp(mac_ctx, rsp->vdev_id,
-				       rsp->status, rsp->reason);
-}
-
-static void
-lim_update_bcn_with_new_ch_width(struct mac_context *mac_ctx,
-				 struct pe_session *session,
-				 enum phy_ch_width ch_width)
-{
-	QDF_STATUS status;
-
-	session->gLimOperatingMode.present = 1;
-	session->gLimOperatingMode.chanWidth = ch_width;
-
-	pe_debug("ch width %d",
-		 session->gLimOperatingMode.chanWidth);
-
-	session->bw_update_include_ch_sw_ie = true;
-	status = qdf_mc_timer_start(&session->ap_ecsa_timer,
-				    MAX_WAIT_FOR_CH_WIDTH_UPDATE_COMPLETE);
-	if (QDF_IS_STATUS_ERROR(status))
-		pe_err("cannot start ap_ecsa_timer");
-
-	/* Send nss update request from here */
-	status = sch_set_fixed_beacon_fields(mac_ctx, session);
-	if (QDF_IS_STATUS_ERROR(status)) {
-		pe_err("Unable to set op mode IE in beacon");
-		goto end;
-	}
-
-	status = lim_send_beacon_ind(mac_ctx, session,
-				     REASON_CH_WIDTH_UPDATE);
-	if (QDF_IS_STATUS_SUCCESS(status))
-		return;
-
-	pe_err("Unable to send beacon");
-end:
-	/*
-	 * send resp only in case of failure,
-	 * success case response will be from wma.
-	 */
-	lim_nss_or_ch_width_update_rsp(mac_ctx, session->vdev_id, status,
-				       REASON_CH_WIDTH_UPDATE);
-}
-
-static enum phy_ch_width
-lim_calculate_peer_ch_width(struct pe_session *session,
-			    uint8_t *mac_addr,
-			    enum phy_ch_width new_ch_width)
-{
-	enum phy_ch_width peer_org_bw, updated_bw;
-	struct peer_oper_mode_event data = {0};
-	QDF_STATUS status;
-
-	peer_org_bw = wlan_mlme_get_peer_ch_width(
-				wlan_vdev_get_psoc(session->vdev), mac_addr);
-
-	updated_bw = new_ch_width;
-
-	qdf_mem_copy(&data.peer_mac_address.bytes, mac_addr, QDF_MAC_ADDR_SIZE);
-	status = wlan_mlme_get_peer_indicated_ch_width(
-				wlan_vdev_get_psoc(session->vdev), &data);
-	if (QDF_IS_STATUS_SUCCESS(status))
-		updated_bw = data.new_bw;
-
-	pe_debug("Peer: " QDF_MAC_ADDR_FMT " original bw: %d, updated bw: %d, new bw: %d",
-		 QDF_MAC_ADDR_REF(mac_addr), peer_org_bw, updated_bw,
-		 new_ch_width);
-
-	return qdf_min(peer_org_bw, qdf_min(updated_bw, new_ch_width));
-}
-
-static void
-lim_update_new_ch_width_to_fw(struct mac_context *mac_ctx,
-			      struct pe_session *session,
-			      enum phy_ch_width ch_bandwidth)
-{
-	uint8_t i;
-	tpDphHashNode psta;
-	tUpdateVHTOpMode params;
-
-	for (i = 0; i <= mac_ctx->lim.max_sta_of_pe_session; i++) {
-		psta = session->dph.dphHashTable.pDphNodeArray + i;
-		if (!psta || !psta->added)
-			continue;
-
-		params.opMode = lim_calculate_peer_ch_width(session,
-					psta->staAddr, ch_bandwidth);
-		params.smesessionId = session->smeSessionId;
-		qdf_mem_copy(params.peer_mac, psta->staAddr,
-			     sizeof(tSirMacAddr));
-
-		lim_send_mode_update(mac_ctx, &params, session);
-	}
-}
-
-/**
- * lim_process_sap_ch_width_update() - process sme nss update req
- *
- * @mac_ctx: Pointer to Global MAC structure
- * @msg_buf: pointer to the SME message buffer
- *
- * This function processes SME request messages from HDD or upper layer
- * application.
- *
- * Return: None
- */
-static void
-lim_process_sap_ch_width_update(struct mac_context *mac_ctx,
-				uint32_t *msg_buf)
-{
-	struct sir_sap_ch_width_update *req;
-	struct pe_session *session = NULL;
-	uint8_t vdev_id;
-	struct sir_bcn_update_rsp *param;
-	struct scheduler_msg msg_return = {0};
-	uint8_t primary_channel;
-	struct ch_params ch_params = {0};
-
-	if (!msg_buf) {
-		pe_err("Buffer is Pointing to NULL");
-		return;
-	}
-
-	req = (struct sir_sap_ch_width_update *)msg_buf;
-	vdev_id = req->vdev_id;
-	session = pe_find_session_by_vdev_id(mac_ctx, req->vdev_id);
-	if (!session) {
-		pe_err("vdev %d session not found", req->vdev_id);
-		goto fail;
-	}
-
-	if (session->opmode != QDF_SAP_MODE) {
-		pe_err("Invalid opmode %d", session->opmode);
-		goto fail;
-	}
-
-	ch_params.ch_width = req->ch_width;
-	wlan_reg_set_channel_params_for_pwrmode(mac_ctx->pdev,
-						session->curr_op_freq,
-						0,
-						&ch_params,
-						REG_CURRENT_PWR_MODE);
-
-	session->gLimChannelSwitch.switchCount = 1;
-	session->gLimChannelSwitch.sw_target_freq = session->curr_op_freq;
-	primary_channel = wlan_reg_freq_to_chan(mac_ctx->pdev,
-						session->curr_op_freq);
-	session->gLimChannelSwitch.primaryChannel = primary_channel;
-	session->gLimChannelSwitch.ch_width = req->ch_width;
-	session->gLimChannelSwitch.ch_center_freq_seg0 =
-						ch_params.center_freq_seg0;
-	session->gLimChannelSwitch.ch_center_freq_seg1 =
-						ch_params.center_freq_seg1;
-
-	wlan_mlme_set_ap_oper_ch_width(session->vdev, req->ch_width);
-
-	/* Send ECSA to the peers */
-	send_extended_chan_switch_action_frame(mac_ctx,
-				       session->curr_op_freq,
-				       req->ch_width, session);
-
-	/* Send beacon template to firmware */
-	lim_update_bcn_with_new_ch_width(mac_ctx, session, req->ch_width);
-	/* Send updated bw info of each peer to firmware */
-	lim_update_new_ch_width_to_fw(mac_ctx, session, req->ch_width);
-
-	/*
-	 * Release the SER command only after this, otherwise it may cause
-	 * out of sync issues if any other WMI commands go to fw
-	 */
-	return;
-
-fail:
-	pe_err("vdev %d: send bandwidth update fail", vdev_id);
-	param = qdf_mem_malloc(sizeof(*param));
-	if (param) {
-		param->status = QDF_STATUS_E_FAILURE;
-		param->vdev_id = INVALID_VDEV_ID;
-		param->reason = REASON_CH_WIDTH_UPDATE;
-	}
-	msg_return.type = eWNI_SME_SAP_CH_WIDTH_UPDATE_RSP;
-	msg_return.bodyptr = param;
-	msg_return.bodyval = 0;
-	sys_process_mmh_msg(mac_ctx, &msg_return);
 }
 
 /**
@@ -9356,7 +8124,6 @@ bool lim_process_sme_req_messages(struct mac_context *mac,
 
 	case eWNI_SME_NEIGHBOR_REPORT_REQ_IND:
 	case eWNI_SME_BEACON_REPORT_RESP_XMIT_IND:
-	case eWNI_SME_CHAN_LOAD_REPORT_RESP_XMIT_IND:
 		__lim_process_report_message(mac, pMsg);
 		break;
 	case eWNI_SME_FT_AGGR_QOS_REQ:
@@ -9447,13 +8214,6 @@ bool lim_process_sme_req_messages(struct mac_context *mac,
 		lim_process_sme_cfg_action_frm_in_tb_ppdu(mac,
 				(struct  sir_cfg_action_frm_tb_ppdu *)msg_buf);
 		break;
-	case eWNI_SME_VDEV_PAUSE_IND:
-		lim_process_sme_send_vdev_pause(mac,
-					(struct sme_vdev_pause *)msg_buf);
-		break;
-	case eWNI_SME_SAP_CH_WIDTH_UPDATE_REQ:
-		lim_process_sap_ch_width_update(mac, msg_buf);
-		break;
 	default:
 		qdf_mem_free((void *)pMsg->bodyptr);
 		pMsg->bodyptr = NULL;
@@ -9499,8 +8259,8 @@ static void lim_process_sme_start_beacon_req(struct mac_context *mac, uint32_t *
 				pBeaconStartInd->bssid,
 				&sessionId);
 	if (!pe_session) {
-		pe_err("Session does not exist for given bssId: "QDF_MAC_ADDR_FMT,
-		       QDF_MAC_ADDR_REF(pBeaconStartInd->bssid));
+		lim_print_mac_addr(mac, pBeaconStartInd->bssid, LOGE);
+		pe_err("Session does not exist for given bssId");
 		return;
 	}
 
@@ -9514,10 +8274,10 @@ static void lim_process_sme_start_beacon_req(struct mac_context *mac, uint32_t *
 		 * Tx right after the WMA_ADD_BSS_RSP.
 		 */
 		lim_apply_configuration(mac, pe_session);
-		pe_debug("Start Beacon with ssid " QDF_SSID_FMT " Ch freq %d",
-			 QDF_SSID_REF(pe_session->ssId.length,
-				      pe_session->ssId.ssId),
-			 pe_session->curr_op_freq);
+		QDF_TRACE(QDF_MODULE_ID_PE, QDF_TRACE_LEVEL_DEBUG,
+			  FL("Start Beacon with ssid %s Ch freq %d"),
+			  pe_session->ssId.ssId,
+			  pe_session->curr_op_freq);
 		lim_send_beacon(mac, pe_session);
 		lim_enable_obss_detection_config(mac, pe_session);
 		lim_send_obss_color_collision_cfg(mac, pe_session,
@@ -9571,114 +8331,6 @@ static void lim_change_channel(
 					      session_entry);
 }
 
-#ifdef WLAN_FEATURE_11BE
-static bool
-lim_is_puncture_bitmap_changed(struct pe_session *session,
-			       struct channel_change_req *ch_change_req)
-{
-	uint16_t ori_puncture_bitmap;
-
-	ori_puncture_bitmap =
-		*(uint16_t *)session->eht_op.disabled_sub_chan_bitmap;
-
-	return ori_puncture_bitmap != ch_change_req->target_punc_bitmap;
-}
-#else
-static inline bool
-lim_is_puncture_bitmap_changed(struct pe_session *session,
-			       struct channel_change_req *ch_change_req)
-{
-	return false;
-}
-#endif
-
-/**
- * lim_abort_channel_change() - Abort channel change
- *
- * @mac_ctx : Pointer to pe_session
- * @vdev_id: vdev ID
- *
- * This function is called to abort channel change request after CSA
- * countdown and allow SAP/GO to operate on current channel without
- * vdev restart.
- *
- * Return: None
- */
-static void lim_abort_channel_change(struct mac_context *mac_ctx,
-				     uint8_t vdev_id)
-{
-	struct qdf_mac_addr bssid;
-	struct pe_session *session_entry;
-	uint8_t session_id;
-	QDF_STATUS status;
-	struct scheduler_msg sch_msg = {0};
-	struct sSirChanChangeResponse *chan_change_rsp;
-
-	status = wlan_mlme_get_mac_vdev_id(mac_ctx->pdev, vdev_id, &bssid);
-	if (!QDF_IS_STATUS_SUCCESS(status)) {
-		pe_err("Failed to get vdev ID");
-		return;
-	}
-
-	session_entry = pe_find_session_by_bssid(mac_ctx, bssid.bytes,
-						 &session_id);
-	if (!session_entry) {
-		pe_err("Session does not exist for bssid " QDF_MAC_ADDR_FMT,
-		       QDF_MAC_ADDR_REF(bssid.bytes));
-		return;
-	}
-
-	session_entry->channelChangeReasonCode = LIM_SWITCH_CHANNEL_SAP_DFS;
-	mac_ctx->sap.SapDfsInfo.target_chan_freq =
-					session_entry->curr_op_freq;
-	mac_ctx->sap.SapDfsInfo.new_chanWidth = session_entry->ch_width;
-	mac_ctx->sap.SapDfsInfo.new_ch_params.ch_width =
-						session_entry->ch_width;
-
-	wlan_vdev_mlme_sm_deliver_evt(session_entry->vdev,
-				      WLAN_VDEV_SM_EV_CHAN_SWITCH_DISABLED,
-				      sizeof(*session_entry), session_entry);
-
-	chan_change_rsp = qdf_mem_malloc(sizeof(struct sSirChanChangeResponse));
-	if (!chan_change_rsp) {
-		pe_err("Failed to allocate chan_change_rsp");
-		return;
-	}
-
-	chan_change_rsp->new_op_freq = session_entry->curr_op_freq;
-	chan_change_rsp->channelChangeStatus = QDF_STATUS_SUCCESS;
-	chan_change_rsp->sessionId = vdev_id;
-	sch_msg.type = eWNI_SME_CHANNEL_CHANGE_RSP;
-	sch_msg.bodyptr = (void *)chan_change_rsp;
-	sch_msg.bodyval = 0;
-
-	lim_sys_process_mmh_msg_api(mac_ctx, &sch_msg);
-}
-
-#ifdef WLAN_FEATURE_11AX
-static inline void
-lim_update_he_capable(struct pe_session *session, uint8_t dot11mode)
-{
-	session->he_capable = IS_DOT11_MODE_HE(dot11mode);
-}
-#else
-static inline void
-lim_update_he_capable(struct pe_session *session, uint8_t dot11mode)
-{}
-#endif
-#ifdef WLAN_FEATURE_11BE
-static inline void
-lim_update_eht_capable(struct pe_session *session, uint8_t dot11mode)
-{
-	session->eht_capable = IS_DOT11_MODE_EHT(dot11mode);
-}
-#else
-static inline void
-lim_update_eht_capable(struct pe_session *session, uint8_t dot11mode)
-{}
-#endif
-
-
 /**
  * lim_process_sme_channel_change_request() - process sme ch change req
  *
@@ -9692,8 +8344,7 @@ lim_update_eht_capable(struct pe_session *session, uint8_t dot11mode)
 static void lim_process_sme_channel_change_request(struct mac_context *mac_ctx,
 		uint32_t *msg_buf)
 {
-	struct channel_change_req *ch_change_req;
-	struct qdf_mac_addr bssid;
+	tpSirChanChangeRequest ch_change_req;
 	struct pe_session *session_entry;
 	uint8_t session_id;      /* PE session_id */
 	int8_t max_tx_pwr;
@@ -9704,51 +8355,29 @@ static void lim_process_sme_channel_change_request(struct mac_context *mac_ctx,
 		pe_err("msg_buf is NULL");
 		return;
 	}
-	ch_change_req = (struct channel_change_req *)msg_buf;
+	ch_change_req = (tpSirChanChangeRequest)msg_buf;
+
 	target_freq = ch_change_req->target_chan_freq;
 
 	max_tx_pwr = wlan_reg_get_channel_reg_power_for_freq(
 				mac_ctx->pdev, target_freq);
-	if (max_tx_pwr == WMA_MAX_TXPOWER_INVALID) {
-		pe_err("Invalid max tx power");
+
+	if ((ch_change_req->messageType != eWNI_SME_CHANNEL_CHANGE_REQ) ||
+			(max_tx_pwr == WMA_MAX_TXPOWER_INVALID)) {
+		pe_err("Invalid Request/max_tx_pwr");
 		return;
 	}
-	wlan_mlme_get_mac_vdev_id(mac_ctx->pdev,
-				  ch_change_req->vdev_id, &bssid);
-	session_entry = pe_find_session_by_bssid(mac_ctx, bssid.bytes,
-						 &session_id);
+
+	session_entry = pe_find_session_by_bssid(mac_ctx,
+			ch_change_req->bssid, &session_id);
 	if (!session_entry) {
-		pe_err("Session does not exist for bssid " QDF_MAC_ADDR_FMT,
-		       QDF_MAC_ADDR_REF(bssid.bytes));
+		lim_print_mac_addr(mac_ctx, ch_change_req->bssid, LOGE);
+		pe_err("Session does not exist for given bssId");
 		return;
 	}
 
-	/*
-	 * The scenario here is, existing SAP/GO is operating on non-DFS chan
-	 * and STA connects to a DFS AP which creates MCC. This will then
-	 * trigger SCC enforcement logic. Now during CSA countdown (before
-	 * GO/SAP actually moves to STA's channel), if STA disconnects, then
-	 * moving GO / SAP to DFS channel will lead to FCC violation if radar
-	 * detection is disabled
-	 *
-	 * Hence to handle this scenario, better to stop current GO/SAP's
-	 * movement to this DFS channel and allow to operate on current channel
-	 * only, STA associated to GO/SAP's will find that SAP/GO didn't beacon
-	 * on new channel so Heartbeat failure will happen and they will scan
-	 * and connect again.
-	 */
-
-	if (LIM_IS_AP_ROLE(session_entry) &&
-	    !policy_mgr_is_sap_allowed_on_dfs_freq(mac_ctx->pdev,
-						   ch_change_req->vdev_id,
-						   target_freq)) {
-		lim_abort_channel_change(mac_ctx, ch_change_req->vdev_id);
-		return;
-	} else if ((session_entry->curr_op_freq == target_freq &&
-		    session_entry->ch_width == ch_change_req->ch_width) &&
-		   (!IS_DOT11_MODE_EHT(session_entry->dot11mode) ||
-		    !lim_is_puncture_bitmap_changed(session_entry,
-						    ch_change_req))) {
+	if (session_entry->curr_op_freq == target_freq &&
+	    session_entry->ch_width == ch_change_req->ch_width) {
 		pe_err("Target channel and mode is same as current channel and mode channel freq %d and mode %d",
 		       session_entry->curr_op_freq, session_entry->ch_width);
 		return;
@@ -9761,20 +8390,10 @@ static void lim_process_sme_channel_change_request(struct mac_context *mac_ctx,
 		session_entry->channelChangeReasonCode =
 			LIM_SWITCH_CHANNEL_MONITOR;
 
-	pe_nofl_debug("SAP CSA: %d ---> %d, ch_bw %d, nw_type %d, dot11mode %d, old dot11mode %d",
+	pe_nofl_debug("SAP CSA: %d ---> %d, ch_bw %d, nw_type %d, dot11mode %d",
 		      session_entry->curr_op_freq, target_freq,
 		      ch_change_req->ch_width, ch_change_req->nw_type,
-		      ch_change_req->dot11mode, session_entry->dot11mode);
-
-	/* Update ht/vht/he/eht capability as per the new dot11mode */
-	if (ch_change_req->dot11mode != session_entry->dot11mode) {
-		session_entry->htCapability =
-			IS_DOT11_MODE_HT(ch_change_req->dot11mode);
-		session_entry->vhtCapability =
-			IS_DOT11_MODE_VHT(ch_change_req->dot11mode);
-		lim_update_he_capable(session_entry, ch_change_req->dot11mode);
-		lim_update_eht_capable(session_entry, ch_change_req->dot11mode);
-	}
+		      ch_change_req->dot11mode);
 
 	if (IS_DOT11_MODE_HE(ch_change_req->dot11mode) &&
 		((QDF_MONITOR_MODE == session_entry->opmode) ||
@@ -9840,9 +8459,9 @@ static void lim_process_sme_channel_change_request(struct mac_context *mac_ctx,
 	/* Store the New Channel Params in session_entry */
 	session_entry->ch_width = ch_change_req->ch_width;
 	session_entry->ch_center_freq_seg0 =
-			 ch_change_req->center_freq_seg0;
+		ch_change_req->center_freq_seg_0;
 	session_entry->ch_center_freq_seg1 =
-			ch_change_req->center_freq_seg1;
+		ch_change_req->center_freq_seg_1;
 	session_entry->htSecondaryChannelOffset = ch_change_req->sec_ch_offset;
 	session_entry->htSupportedChannelWidthSet =
 		(ch_change_req->ch_width ? 1 : 0);
@@ -9872,17 +8491,14 @@ static void lim_process_sme_channel_change_request(struct mac_context *mac_ctx,
 	session_entry->dot11mode = ch_change_req->dot11mode;
 	session_entry->nwType = ch_change_req->nw_type;
 	qdf_mem_copy(&session_entry->rateSet,
-		     &ch_change_req->opr_rates,
-		     sizeof(session_entry->rateSet));
+			&ch_change_req->operational_rateset,
+			sizeof(session_entry->rateSet));
 	qdf_mem_copy(&session_entry->extRateSet,
-		     &ch_change_req->ext_rates,
-		     sizeof(session_entry->extRateSet));
+			&ch_change_req->extended_rateset,
+			sizeof(session_entry->extRateSet));
+
 	lim_change_channel(mac_ctx, session_entry);
 	lim_check_conc_power_for_csa(mac_ctx, session_entry);
-
-	lim_dump_session_info(mac_ctx, session_entry);
-	lim_dump_he_info(mac_ctx, session_entry);
-	lim_dump_eht_info(session_entry);
 }
 
 /******************************************************************************
@@ -10031,8 +8647,12 @@ static void lim_process_modify_add_ies(struct mac_context *mac_ctx,
 		break;
 	case eUPDATE_IE_ASSOC_RESP:
 		/* assoc resp IE */
-		if (!add_ie_params->assocRespDataLen)
-			pe_err("assoc resp add ie not present");
+		if (add_ie_params->assocRespDataLen == 0) {
+			QDF_TRACE(QDF_MODULE_ID_PE,
+					QDF_TRACE_LEVEL_ERROR, FL(
+				"assoc resp add ie not present %d"),
+				add_ie_params->assocRespDataLen);
+		}
 		/* search through the buffer and modify the IE */
 		break;
 	case eUPDATE_IE_PROBE_BCN:
@@ -10148,7 +8768,7 @@ static void lim_process_update_add_ies(struct mac_context *mac_ctx,
 			qdf_mem_free(addn_ie->probeRespData_buff);
 			/* adjust length accordingly */
 			addn_ie->probeRespDataLen = new_length;
-			/* save reference of local buffer in PE session */
+			/* save refernece of local buffer in PE session */
 			addn_ie->probeRespData_buff = new_ptr;
 			goto end;
 		}
@@ -10192,42 +8812,36 @@ void send_extended_chan_switch_action_frame(struct mac_context *mac_ctx,
 	uint8_t op_class = 0;
 	uint8_t switch_mode = 0, i;
 	tpDphHashNode psta;
+	uint8_t switch_count;
 	uint8_t new_channel = 0;
-	enum phy_ch_width ch_width;
-	tLimChannelSwitchInfo *ch_switch = &session_entry->gLimChannelSwitch;
 
 	op_class =
 		lim_op_class_from_bandwidth(mac_ctx, new_channel_freq,
 					    ch_bandwidth,
-					    ch_switch->sec_ch_offset);
+					    session_entry->gLimChannelSwitch.sec_ch_offset);
 	new_channel = wlan_reg_freq_to_chan(mac_ctx->pdev, new_channel_freq);
 	if (LIM_IS_AP_ROLE(session_entry) &&
 		(mac_ctx->sap.SapDfsInfo.disable_dfs_ch_switch == false))
-		switch_mode = ch_switch->switchMode;
+		switch_mode = session_entry->gLimChannelSwitch.switchMode;
+
+	switch_count = session_entry->gLimChannelSwitch.switchCount;
 
 	if (LIM_IS_AP_ROLE(session_entry)) {
 		for (i = 0; i <= mac_ctx->lim.max_sta_of_pe_session; i++) {
 			psta =
 			  session_entry->dph.dphHashTable.pDphNodeArray + i;
-			if (!psta || !psta->added)
-				continue;
-			ch_width = lim_calculate_peer_ch_width(session_entry,
-							       psta->staAddr,
-							       ch_bandwidth);
-			op_class = lim_op_class_from_bandwidth(mac_ctx,
-						new_channel_freq, ch_width,
-						ch_switch->sec_ch_offset);
-			lim_send_extended_chan_switch_action_frame(
-					mac_ctx, psta->staAddr,
+			if (psta && psta->added)
+				lim_send_extended_chan_switch_action_frame(
+					mac_ctx,
+					psta->staAddr,
 					switch_mode, op_class, new_channel,
-					ch_switch->switchCount, session_entry);
+					switch_count, session_entry);
 		}
 	} else if (LIM_IS_STA_ROLE(session_entry)) {
 		lim_send_extended_chan_switch_action_frame(mac_ctx,
 					session_entry->bssId,
 					switch_mode, op_class, new_channel,
-					ch_switch->switchCount,
-					session_entry);
+					switch_count, session_entry);
 	}
 
 }
@@ -10300,9 +8914,6 @@ static void lim_process_sme_dfs_csa_ie_request(struct mac_context *mac_ctx,
 	QDF_STATUS status;
 	enum phy_ch_width ch_width;
 	uint32_t target_ch_freq;
-	bool is_vdev_ll_lt_sap = false;
-	uint8_t peer_count;
-	uint16_t max_wait_for_bcn_tx_complete;
 
 	if (!msg_buf) {
 		pe_err("Buffer is Pointing to NULL");
@@ -10333,14 +8944,8 @@ static void lim_process_sme_dfs_csa_ie_request(struct mac_context *mac_ctx,
 	target_ch_freq = dfs_csa_ie_req->target_chan_freq;
 	/* Channel switch announcement needs to be included in beacon */
 	session_entry->dfsIncludeChanSwIe = true;
-
-	wlan_reg_set_create_punc_bitmap(&dfs_csa_ie_req->ch_params, false);
-	wlan_reg_set_channel_params_for_pwrmode(mac_ctx->pdev,
-						dfs_csa_ie_req->target_chan_freq,
-						0,
-						&dfs_csa_ie_req->ch_params,
-						REG_CURRENT_PWR_MODE);
-
+	session_entry->gLimChannelSwitch.switchCount =
+		 dfs_csa_ie_req->ch_switch_beacon_cnt;
 	ch_width = dfs_csa_ie_req->ch_params.ch_width;
 	if (ch_width >= CH_WIDTH_160MHZ &&
 	    wma_get_vht_ch_width() < WNI_CFG_VHT_CHANNEL_WIDTH_160MHZ) {
@@ -10349,21 +8954,9 @@ static void lim_process_sme_dfs_csa_ie_request(struct mac_context *mac_ctx,
 	session_entry->gLimChannelSwitch.ch_width = ch_width;
 	session_entry->gLimChannelSwitch.sec_ch_offset =
 				 dfs_csa_ie_req->ch_params.sec_ch_offset;
-
-	is_vdev_ll_lt_sap = policy_mgr_is_vdev_ll_lt_sap(
-						mac_ctx->psoc,
-						session_entry->vdev_id);
-
-	if (is_vdev_ll_lt_sap) {
-		session_entry->gLimChannelSwitch.switchCount = 1;
-		session_entry->gLimChannelSwitch.switchMode = 0;
-	} else {
-		session_entry->gLimChannelSwitch.switchCount =
-			dfs_csa_ie_req->ch_switch_beacon_cnt;
-		if (!mac_ctx->sap.SapDfsInfo.disable_dfs_ch_switch)
-			session_entry->gLimChannelSwitch.switchMode =
-					dfs_csa_ie_req->ch_switch_mode;
-	}
+	if (mac_ctx->sap.SapDfsInfo.disable_dfs_ch_switch == false)
+		session_entry->gLimChannelSwitch.switchMode =
+			 dfs_csa_ie_req->ch_switch_mode;
 
 	/*
 	 * Validate if SAP is operating HT or VHT/HE mode and set the Channel
@@ -10438,49 +9031,25 @@ skip_vht:
 	session_entry->cac_duration_ms = dfs_csa_ie_req->new_chan_cac_ms;
 	wlan_util_vdev_mgr_set_cac_timeout_for_vdev(
 		session_entry->vdev, dfs_csa_ie_req->new_chan_cac_ms);
-
-	peer_count = wlan_vdev_get_peer_sta_count(session_entry->vdev);
-
-	if (is_vdev_ll_lt_sap && !peer_count) {
-		pe_debug("Peer count is 0 for LL_LT_SAP, continue CSA directly");
-		/* initiate vdev restart if no peer connected on XPAN */
-		lim_send_csa_tx_complete(session_entry->vdev_id);
-		/* Clear CSA IE count and update beacon */
-		lim_send_dfs_chan_sw_ie_update(mac_ctx, session_entry);
-		return;
-	}
-
 	/* Send CSA IE request from here */
 	lim_send_dfs_chan_sw_ie_update(mac_ctx, session_entry);
 
 	/*
-	 * Wait for max_wait_for_bcn_tx_complete ms for tx complete for beacon.
+	 * Wait for MAX_WAIT_FOR_BCN_TX_COMPLETE ms for tx complete for beacon.
 	 * If tx complete for beacon is received before this timer expire,
 	 * stop this timer and then this will be restarted for every beacon
 	 * interval until switchCount become 0 and bcn template with new
 	 * switchCount will be sent to firmware.
 	 * OR
-	 * If no tx complete for beacon is received till this timer expire
+	 * If no tx complete for beacon is recived till this timer expire
 	 * this will be restarted for every beacon interval until switchCount
 	 * become 0 and bcn template with new switchCount will be sent to
 	 * firmware.
 	 */
-	if (is_vdev_ll_lt_sap)
-		max_wait_for_bcn_tx_complete = MAX_WAIT_FOR_BCN_TX_COMPLETE_FOR_LL_SAP;
-	else
-		max_wait_for_bcn_tx_complete = MAX_WAIT_FOR_BCN_TX_COMPLETE;
-
 	status = qdf_mc_timer_start(&session_entry->ap_ecsa_timer,
-				    max_wait_for_bcn_tx_complete);
-
+				    MAX_WAIT_FOR_BCN_TX_COMPLETE);
 	if (QDF_IS_STATUS_ERROR(status))
 		pe_err("cannot start ap_ecsa_timer");
-
-	lim_cp_stats_cstats_log_csa_evt(
-			session_entry, CSTATS_DIR_TX,
-			session_entry->gLimChannelSwitch.sw_target_freq,
-			session_entry->gLimChannelSwitch.ch_width,
-			session_entry->gLimChannelSwitch.switchMode);
 
 	pe_debug("IE count:%d chan:%d freq %d width:%d wrapper:%d ch_offset:%d",
 		 session_entry->gLimChannelSwitch.switchCount,
@@ -10490,14 +9059,9 @@ skip_vht:
 		 session_entry->dfsIncludeChanWrapperIe,
 		 session_entry->gLimChannelSwitch.sec_ch_offset);
 
-	/*
-	 * Send ECSA/CSA Action frame after updating the beacon.
-	 * For LL_LT_SAP, send ECSA action frame only
-	 */
+	/* Send ECSA/CSA Action frame after updating the beacon */
 	if (CHAN_HOP_ALL_BANDS_ENABLE &&
-	    session_entry->lim_non_ecsa_cap_num &&
-	    !WLAN_REG_IS_6GHZ_CHAN_FREQ(target_ch_freq) &&
-	    !is_vdev_ll_lt_sap)
+	    !WLAN_REG_IS_6GHZ_CHAN_FREQ(target_ch_freq))
 		lim_send_chan_switch_action_frame
 			(mac_ctx,
 			 session_entry->gLimChannelSwitch.primaryChannel,
@@ -10545,6 +9109,52 @@ static void lim_process_ext_change_channel(struct mac_context *mac_ctx,
 	send_extended_chan_switch_action_frame(mac_ctx,
 					       ext_chng_channel->new_ch_freq, 0,
 					       session_entry);
+}
+
+/**
+ * lim_nss_update_rsp() - send NSS update response to SME
+ * @mac_ctx Pointer to Global MAC structure
+ * @vdev_id: vdev id
+ * @status: nss update status
+ *
+ * Return: None
+ */
+static void lim_nss_update_rsp(struct mac_context *mac_ctx,
+			       uint8_t vdev_id, QDF_STATUS status)
+{
+	struct scheduler_msg msg = {0};
+	struct sir_bcn_update_rsp *nss_rsp;
+	QDF_STATUS qdf_status;
+
+	nss_rsp = qdf_mem_malloc(sizeof(*nss_rsp));
+	if (!nss_rsp)
+		return;
+
+	nss_rsp->vdev_id = vdev_id;
+	nss_rsp->status = status;
+	nss_rsp->reason = REASON_NSS_UPDATE;
+
+	msg.type = eWNI_SME_NSS_UPDATE_RSP;
+	msg.bodyptr = nss_rsp;
+	msg.bodyval = 0;
+	qdf_status = scheduler_post_message(QDF_MODULE_ID_PE, QDF_MODULE_ID_SME,
+					    QDF_MODULE_ID_SME, &msg);
+	if (QDF_IS_STATUS_ERROR(qdf_status))
+		qdf_mem_free(nss_rsp);
+}
+
+void lim_send_bcn_rsp(struct mac_context *mac_ctx, tpSendbeaconParams rsp)
+{
+	if (!rsp) {
+		pe_err("rsp is NULL");
+		return;
+	}
+
+	pe_debug("Send beacon resp status %d for reason %d",
+		 rsp->status, rsp->reason);
+
+	if (rsp->reason == REASON_NSS_UPDATE)
+		lim_nss_update_rsp(mac_ctx, rsp->vdev_id, rsp->status);
 }
 
 /**
@@ -10622,8 +9232,7 @@ end:
 	 * send resp only in case of failure,
 	 * success case response will be from wma.
 	 */
-	lim_nss_or_ch_width_update_rsp(mac_ctx, vdev_id, status,
-				       REASON_NSS_UPDATE);
+	lim_nss_update_rsp(mac_ctx, vdev_id, status);
 }
 
 /**
@@ -10693,7 +9302,7 @@ send_ie:
  * @mac_ctx: Pointer to Global MAC structure
  * @session: pointer to session
  *
- * This function will disable bss color.
+ * This function will disbale bss color.
  *
  * Return: None
  */
@@ -10886,10 +9495,6 @@ void lim_process_set_he_bss_color(struct mac_context *mac_ctx, uint32_t *msg_buf
 	beacon_params.bss_color = session_entry->he_op.bss_color;
 	session_entry->bss_color_changing = 1;
 
-	if (wlan_vdev_mlme_get_he_spr_enabled(session_entry->vdev))
-		/* Disable spatial reuse during BSS color change */
-		wlan_spatial_reuse_config_set(session_entry->vdev, 0, 0);
-
 	if (sch_set_fixed_beacon_fields(mac_ctx, session_entry) !=
 			QDF_STATUS_SUCCESS) {
 		pe_err("Unable to set op mode IE in beacon");
@@ -10899,75 +9504,6 @@ void lim_process_set_he_bss_color(struct mac_context *mac_ctx, uint32_t *msg_buf
 	lim_send_beacon_params(mac_ctx, &beacon_params, session_entry);
 	lim_send_obss_color_collision_cfg(mac_ctx, session_entry,
 			OBSS_COLOR_COLLISION_DETECTION_DISABLE);
-}
-
-void lim_reconfig_obss_scan_param(struct mac_context *mac_ctx,
-				  uint32_t *msg_buf)
-{
-	struct sir_cfg_obss_scan *obss_scan_param;
-	struct pe_session *session = NULL;
-	struct wmi_obss_color_collision_cfg_param *cfg_param;
-	struct scheduler_msg msg = {0};
-
-	if (!msg_buf) {
-		pe_err("Buffer is Pointing to NULL");
-		return;
-	}
-
-	obss_scan_param = (struct sir_cfg_obss_scan *)msg_buf;
-	session = pe_find_session_by_vdev_id(mac_ctx, obss_scan_param->vdev_id);
-	if (!session) {
-		pe_err("Session not found for given vdev_id %d",
-		       obss_scan_param->vdev_id);
-		return;
-	}
-
-	if (!session->he_capable ||
-	    !session->is_session_obss_color_collision_det_enabled ||
-	    session->obss_color_collision_dec_evt ==
-				OBSS_COLOR_COLLISION_DETECTION_DISABLE) {
-		pe_debug("%d: obss color det not enabled, he_cap:%d, sup:%d:%d event_type:%d",
-			 session->smeSessionId, session->he_capable,
-			 session->is_session_obss_color_collision_det_enabled,
-			 mac_ctx->mlme_cfg->obss_ht40.obss_color_collision_offload_enabled,
-			 session->obss_color_collision_dec_evt);
-		return;
-	}
-
-	cfg_param = qdf_mem_malloc(sizeof(*cfg_param));
-	if (!cfg_param)
-		return;
-
-	pe_debug("vdev_id %d: sending event:%d scan_reconfig:%d",
-		 session->smeSessionId, session->obss_color_collision_dec_evt,
-		 obss_scan_param->is_scan_reconfig);
-	cfg_param->vdev_id = session->smeSessionId;
-	cfg_param->evt_type = session->obss_color_collision_dec_evt;
-	cfg_param->current_bss_color = session->he_op.bss_color;
-
-	if (obss_scan_param->is_scan_reconfig)
-		cfg_param->detection_period_ms =
-				OBSS_COLOR_COLLISION_DETECTION_NDP_PERIOD_MS;
-	else
-		cfg_param->detection_period_ms =
-				OBSS_COLOR_COLLISION_DETECTION_STA_PERIOD_MS;
-	cfg_param->scan_period_ms = OBSS_COLOR_COLLISION_SCAN_PERIOD_MS;
-
-	if (session->obss_color_collision_dec_evt ==
-	    OBSS_COLOR_FREE_SLOT_TIMER_EXPIRY)
-		cfg_param->free_slot_expiry_time_ms =
-			OBSS_COLOR_COLLISION_FREE_SLOT_EXPIRY_MS;
-
-	msg.type = WMA_OBSS_COLOR_COLLISION_REQ;
-	msg.bodyptr = cfg_param;
-	msg.reserved = 0;
-
-	if (QDF_IS_STATUS_ERROR(scheduler_post_message(QDF_MODULE_ID_PE,
-						       QDF_MODULE_ID_WMA,
-						       QDF_MODULE_ID_WMA,
-						       &msg))) {
-		qdf_mem_free(cfg_param);
-	}
 }
 
 void lim_send_obss_color_collision_cfg(struct mac_context *mac_ctx,
@@ -11083,7 +9619,7 @@ void lim_process_obss_color_collision_info(struct mac_context *mac_ctx,
 
 		if (session->obss_color_collision_dec_evt !=
 		    obss_color_info->evt_type) {
-			pe_debug("%d: Wrong event: %d, skipping",
+			pe_debug("%d: Wrong event: %d, skiping",
 				 obss_color_info->vdev_id,
 				 obss_color_info->evt_type);
 			return;

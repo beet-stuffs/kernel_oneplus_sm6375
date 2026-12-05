@@ -1,16 +1,16 @@
 targets = [
     # keep sorted
-    "niobe",
-    "pineapple",
-    "sun",
-    "volcano",
+    "blair",
+    "monaco",
+    "lahaina",
+    "pitti",
+    "pitti_32go",
     "parrot",
 ]
 
 la_variants = [
     # keep sorted
     "consolidate",
-    "gki",
     "perf",
 ]
 
@@ -30,8 +30,11 @@ vm_types = [
 ]
 
 vm_target_bases = [
-    "sun",
-    "pineapple",
+    "blair",
+    "monaco",
+    "pitti",
+    "pitti_32go",
+    "parrot",
 ]
 
 vm_targets = ["{}-{}".format(t, vt) for t in vm_target_bases for vt in vm_types]

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2013-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -44,7 +44,7 @@
 #include "lim_session_utils.h"
 
 #include "cds_utils.h"
-#include "wlan_dlm_api.h"
+#include "wlan_blm_api.h"
 #if defined(CONNECTIVITY_PKTLOG) || !defined(REMOVE_PKT_LOG)
 #include "pktlog_ac.h"
 #else
@@ -88,12 +88,6 @@
 #endif
 #include "wlan_cm_roam_api.h"
 #include "wlan_cm_api.h"
-#include "wlan_mlo_link_force.h"
-#include <target_if_spatial_reuse.h>
-#include "wlan_nan_api_i.h"
-
-/* Max debug string size for WMM in bytes */
-#define WMA_WMM_DEBUG_STRING_SIZE    512
 
 /**
  * wma_send_bcn_buf_ll() - prepare and send beacon buffer to fw for LL
@@ -644,12 +638,6 @@ static bool wma_verify_rate_code(u_int32_t rate_code, enum cds_band_type band)
 #define TX_MGMT_RATE_2G_OFFSET 0
 #define TX_MGMT_RATE_5G_OFFSET 12
 
-#define MAX_VDEV_MGMT_RATE_PARAMS 2
-/* params being sent:
- * wmi_vdev_param_mgmt_tx_rate
- * wmi_vdev_param_per_band_mgmt_tx_rate
- */
-
 /**
  * wma_set_mgmt_rate() - set vdev mgmt rate.
  * @wma:     wma handle
@@ -660,12 +648,10 @@ static bool wma_verify_rate_code(u_int32_t rate_code, enum cds_band_type band)
 void wma_set_vdev_mgmt_rate(tp_wma_handle wma, uint8_t vdev_id)
 {
 	uint32_t cfg_val;
+	int ret;
 	uint32_t per_band_mgmt_tx_rate = 0;
 	enum cds_band_type band = 0;
 	struct mac_context *mac = cds_get_context(QDF_MODULE_ID_PE);
-	struct dev_set_param setparam[MAX_VDEV_MGMT_RATE_PARAMS] = {};
-	uint8_t index = 0;
-	QDF_STATUS status = QDF_STATUS_E_FAILURE;
 
 	if (!mac) {
 		wma_err("Failed to get mac");
@@ -678,14 +664,11 @@ void wma_set_vdev_mgmt_rate(tp_wma_handle wma, uint8_t vdev_id)
 	    !wma_verify_rate_code(cfg_val, band)) {
 		wma_nofl_debug("default WNI_CFG_RATE_FOR_TX_MGMT, ignore");
 	} else {
-		status = mlme_check_index_setparam(setparam,
-						   wmi_vdev_param_mgmt_tx_rate,
-						   cfg_val, index++,
-						   MAX_VDEV_MGMT_RATE_PARAMS);
-		if (QDF_IS_STATUS_ERROR(status)) {
-			wma_err("failed at wmi_vdev_param_mgmt_tx_rate");
-			goto error;
-		}
+		ret = wma_vdev_set_param(wma->wmi_handle, vdev_id,
+					 WMI_VDEV_PARAM_MGMT_TX_RATE,
+					 cfg_val);
+		if (ret)
+			wma_err("Failed to set WMI_VDEV_PARAM_MGMT_TX_RATE");
 	}
 
 	cfg_val = mac->mlme_cfg->sap_cfg.rate_tx_mgmt_2g;
@@ -716,30 +699,15 @@ void wma_set_vdev_mgmt_rate(tp_wma_handle wma, uint8_t vdev_id)
 		    ((cfg_val & 0x7FF) << TX_MGMT_RATE_5G_OFFSET);
 	}
 
-	status = mlme_check_index_setparam(setparam,
-					   wmi_vdev_param_per_band_mgmt_tx_rate,
-					   per_band_mgmt_tx_rate, index++,
-					   MAX_VDEV_MGMT_RATE_PARAMS);
-	if (QDF_IS_STATUS_ERROR(status)) {
-		wma_err("failed at wmi_vdev_param_per_band_mgmt_tx_rate");
-		goto error;
-	}
+	ret = wma_vdev_set_param(
+		wma->wmi_handle,
+		vdev_id,
+		WMI_VDEV_PARAM_PER_BAND_MGMT_TX_RATE,
+		per_band_mgmt_tx_rate);
+	if (ret)
+		wma_err("Failed to set WMI_VDEV_PARAM_PER_BAND_MGMT_TX_RATE");
 
-	status = wma_send_multi_pdev_vdev_set_params(MLME_VDEV_SETPARAM,
-						     vdev_id, setparam, index);
-	if (QDF_IS_STATUS_ERROR(status))
-		wma_debug("failed to send MGMT_TX_RATE vdev set params stat:%d",
-			  status);
-error:
-	return;
 }
-
-#define MAX_VDEV_SAP_KEEPALIVE_PARAMS 3
-/* params being sent:
- * wmi_vdev_param_ap_keepalive_min_idle_inactive_time_secs
- * wmi_vdev_param_ap_keepalive_max_idle_inactive_time_secs
- * wmi_vdev_param_ap_keepalive_max_unresponsive_time_secs
- */
 
 /**
  * wma_set_sap_keepalive() - set SAP keep alive parameters to fw
@@ -753,8 +721,6 @@ void wma_set_sap_keepalive(tp_wma_handle wma, uint8_t vdev_id)
 	uint32_t min_inactive_time, max_inactive_time, max_unresponsive_time;
 	struct mac_context *mac = cds_get_context(QDF_MODULE_ID_PE);
 	QDF_STATUS status;
-	struct dev_set_param setparam[MAX_VDEV_SAP_KEEPALIVE_PARAMS] = {};
-	uint8_t index = 0;
 
 	if (!mac) {
 		wma_err("Failed to get mac");
@@ -765,44 +731,28 @@ void wma_set_sap_keepalive(tp_wma_handle wma, uint8_t vdev_id)
 				   &max_inactive_time, &max_unresponsive_time);
 
 	min_inactive_time = max_inactive_time / 2;
-	status = mlme_check_index_setparam(
-			setparam,
-			wmi_vdev_param_ap_keepalive_min_idle_inactive_time_secs,
-			min_inactive_time, index++,
-			MAX_VDEV_SAP_KEEPALIVE_PARAMS);
-	if (QDF_IS_STATUS_ERROR(status)) {
-		wma_err("failed to set wmi_vdev_param_ap_keepalive_min_idle_inactive_time_secs");
-		goto error;
-	}
-	status = mlme_check_index_setparam(
-			setparam,
-			wmi_vdev_param_ap_keepalive_max_idle_inactive_time_secs,
-			max_inactive_time, index++,
-			MAX_VDEV_SAP_KEEPALIVE_PARAMS);
-	if (QDF_IS_STATUS_ERROR(status)) {
-		wma_err("failed to set wmi_vdev_param_ap_keepalive_max_idle_inactive_time_secs");
-		goto error;
-	}
-	status = mlme_check_index_setparam(
-			setparam,
-			wmi_vdev_param_ap_keepalive_max_unresponsive_time_secs,
-			max_unresponsive_time, index++,
-			MAX_VDEV_SAP_KEEPALIVE_PARAMS);
-	if (QDF_IS_STATUS_ERROR(status)) {
-		wma_err("failed to set wmi_vdev_param_ap_keepalive_max_unresponsive_time_secs");
-		goto error;
-	}
 
-	status = wma_send_multi_pdev_vdev_set_params(MLME_VDEV_SETPARAM,
-						     vdev_id, setparam, index);
+	status = wma_vdev_set_param(wma->wmi_handle, vdev_id,
+			WMI_VDEV_PARAM_AP_KEEPALIVE_MIN_IDLE_INACTIVE_TIME_SECS,
+			min_inactive_time);
 	if (QDF_IS_STATUS_ERROR(status))
-		wma_err("Failed to Set AP MIN/MAX IDLE INACTIVE TIME, MAX UNRESPONSIVE TIME:%d", status);
-	else
-		wma_debug("vdev_id:%d min_inactive_time: %u max_inactive_time: %u max_unresponsive_time: %u",
-			  vdev_id, min_inactive_time, max_inactive_time,
-			  max_unresponsive_time);
-error:
-	return;
+		wma_err("Failed to Set AP MIN IDLE INACTIVE TIME");
+
+	status = wma_vdev_set_param(wma->wmi_handle, vdev_id,
+			WMI_VDEV_PARAM_AP_KEEPALIVE_MAX_IDLE_INACTIVE_TIME_SECS,
+			max_inactive_time);
+	if (QDF_IS_STATUS_ERROR(status))
+		wma_err("Failed to Set AP MAX IDLE INACTIVE TIME");
+
+	status = wma_vdev_set_param(wma->wmi_handle, vdev_id,
+			WMI_VDEV_PARAM_AP_KEEPALIVE_MAX_UNRESPONSIVE_TIME_SECS,
+			max_unresponsive_time);
+	if (QDF_IS_STATUS_ERROR(status))
+		wma_err("Failed to Set MAX UNRESPONSIVE TIME");
+
+	wma_debug("vdev_id:%d min_inactive_time: %u max_inactive_time: %u max_unresponsive_time: %u",
+		  vdev_id, min_inactive_time, max_inactive_time,
+		  max_unresponsive_time);
 }
 
 /**
@@ -1043,21 +993,11 @@ wma_fw_to_host_phymode_11be(WMI_HOST_WLAN_PHY_MODE phymode)
 	}
 	return WLAN_PHYMODE_AUTO;
 }
-
-static inline bool wma_is_phymode_eht(enum wlan_phymode phymode)
-{
-	return IS_WLAN_PHYMODE_EHT(phymode);
-}
 #else
 static enum wlan_phymode
 wma_fw_to_host_phymode_11be(WMI_HOST_WLAN_PHY_MODE phymode)
 {
 	return WLAN_PHYMODE_AUTO;
-}
-
-static inline bool wma_is_phymode_eht(enum wlan_phymode phymode)
-{
-	return false;
 }
 #endif
 
@@ -1133,68 +1073,163 @@ enum wlan_phymode wma_fw_to_host_phymode(WMI_HOST_WLAN_PHY_MODE phymode)
 	}
 }
 
-#ifdef WLAN_FEATURE_11BE
-static void wma_populate_peer_puncture(struct peer_assoc_params *peer,
-				       struct wlan_channel *des_chan)
+#ifdef CONFIG_160MHZ_SUPPORT
+/**
+ * wma_host_to_fw_phymode_160() - convert host to fw phymode for 160 mhz
+ * @host_phymode: phymode to convert
+ *
+ * Return: one of the 160 mhz values defined in enum WMI_HOST_WLAN_PHY_MODE;
+ *         or WMI_HOST_MODE_UNKNOWN if the input is not a 160 mhz phymode
+ */
+static WMI_HOST_WLAN_PHY_MODE
+wma_host_to_fw_phymode_160(enum wlan_phymode host_phymode)
 {
-	peer->puncture_bitmap = des_chan->puncture_bitmap;
-	wma_debug("Peer EHT puncture bitmap %d", peer->puncture_bitmap);
-}
-
-static void wma_populate_peer_mlo_cap(struct peer_assoc_params *peer,
-				      tpAddStaParams params)
-{
-	struct peer_assoc_ml_partner_links *ml_links;
-	struct peer_assoc_mlo_params *mlo_params;
-	struct peer_ml_info *ml_info;
-	uint8_t i;
-
-	ml_info = &params->ml_info;
-	mlo_params = &peer->mlo_params;
-	ml_links = &peer->ml_links;
-
-	/* Assoc link info */
-	mlo_params->vdev_id = ml_info->vdev_id;
-	mlo_params->ieee_link_id = ml_info->link_id;
-	qdf_mem_copy(&mlo_params->chan, &ml_info->channel_info,
-		     sizeof(struct wlan_channel));
-	qdf_mem_copy(&mlo_params->bssid, &ml_info->link_addr,
-		     QDF_MAC_ADDR_SIZE);
-	qdf_mem_copy(&mlo_params->mac_addr, &ml_info->self_mac_addr,
-		     QDF_MAC_ADDR_SIZE);
-
-	mlo_params->rec_max_simultaneous_links =
-		ml_info->rec_max_simultaneous_links;
-
-	/* Fill partner link info */
-	ml_links->num_links = ml_info->num_links;
-	for (i = 0; i < ml_links->num_links; i++) {
-		ml_links->partner_info[i].vdev_id =
-					ml_info->partner_info[i].vdev_id;
-		ml_links->partner_info[i].link_id =
-					ml_info->partner_info[i].link_id;
-		qdf_mem_copy(&ml_links->partner_info[i].chan,
-			     &ml_info->partner_info[i].channel_info,
-			     sizeof(struct wlan_channel));
-		qdf_mem_copy(&ml_links->partner_info[i].bssid,
-			     &ml_info->partner_info[i].link_addr,
-			     QDF_MAC_ADDR_SIZE);
-		qdf_mem_copy(&ml_links->partner_info[i].mac_addr,
-			     &ml_info->partner_info[i].self_mac_addr,
-			     QDF_MAC_ADDR_SIZE);
+	switch (host_phymode) {
+	case WLAN_PHYMODE_11AC_VHT80_80:
+		return WMI_HOST_MODE_11AC_VHT80_80;
+	case WLAN_PHYMODE_11AC_VHT160:
+		return WMI_HOST_MODE_11AC_VHT160;
+	default:
+		return WMI_HOST_MODE_UNKNOWN;
 	}
 }
 #else
-static void wma_populate_peer_puncture(struct peer_assoc_params *peer,
-				       struct wlan_channel *des_chan)
+static WMI_HOST_WLAN_PHY_MODE
+wma_host_to_fw_phymode_160(enum wlan_phymode host_phymode)
 {
-}
-
-static void wma_populate_peer_mlo_cap(struct peer_assoc_params *peer,
-				      tpAddStaParams params)
-{
+	return WMI_HOST_MODE_UNKNOWN;
 }
 #endif
+
+#if SUPPORT_11AX
+/**
+ * wma_host_to_fw_phymode_11ax() - convert host to fw phymode for 11ax phymode
+ * @host_phymode: phymode to convert
+ *
+ * Return: one of the 11ax values defined in enum WMI_HOST_WLAN_PHY_MODE;
+ *         or WMI_HOST_MODE_UNKNOWN if the input is not an 11ax phymode
+ */
+static WMI_HOST_WLAN_PHY_MODE
+wma_host_to_fw_phymode_11ax(enum wlan_phymode host_phymode)
+{
+	switch (host_phymode) {
+	case WLAN_PHYMODE_11AXA_HE20:
+		return WMI_HOST_MODE_11AX_HE20;
+	case WLAN_PHYMODE_11AXA_HE40:
+		return WMI_HOST_MODE_11AX_HE40;
+	case WLAN_PHYMODE_11AXA_HE80:
+		return WMI_HOST_MODE_11AX_HE80;
+	case WLAN_PHYMODE_11AXA_HE80_80:
+		return WMI_HOST_MODE_11AX_HE80_80;
+	case WLAN_PHYMODE_11AXA_HE160:
+		return WMI_HOST_MODE_11AX_HE160;
+	case WLAN_PHYMODE_11AXG_HE20:
+		return WMI_HOST_MODE_11AX_HE20_2G;
+	case WLAN_PHYMODE_11AXG_HE40:
+	case WLAN_PHYMODE_11AXG_HE40PLUS:
+	case WLAN_PHYMODE_11AXG_HE40MINUS:
+		return WMI_HOST_MODE_11AX_HE40_2G;
+	case WLAN_PHYMODE_11AXG_HE80:
+		return WMI_HOST_MODE_11AX_HE80_2G;
+	default:
+		return WMI_HOST_MODE_UNKNOWN;
+	}
+}
+#else
+static WMI_HOST_WLAN_PHY_MODE
+wma_host_to_fw_phymode_11ax(enum wlan_phymode host_phymode)
+{
+	return WMI_HOST_MODE_UNKNOWN;
+}
+#endif
+
+#ifdef WLAN_FEATURE_11BE
+/**
+ * wma_host_to_fw_phymode_11be() - convert host to fw phymode for 11be phymode
+ * @host_phymode: phymode to convert
+ *
+ * Return: one of the 11be values defined in enum WMI_HOST_WLAN_PHY_MODE;
+ *         or WMI_HOST_MODE_UNKNOWN if the input is not an 11be phymode
+ */
+static WMI_HOST_WLAN_PHY_MODE
+wma_host_to_fw_phymode_11be(enum wlan_phymode host_phymode)
+{
+	switch (host_phymode) {
+	case WLAN_PHYMODE_11BEA_EHT20:
+		return WMI_HOST_MODE_11BE_EHT20;
+	case WLAN_PHYMODE_11BEA_EHT40:
+		return WMI_HOST_MODE_11BE_EHT40;
+	case WLAN_PHYMODE_11BEA_EHT80:
+		return WMI_HOST_MODE_11BE_EHT80;
+	case WLAN_PHYMODE_11BEA_EHT160:
+		return WMI_HOST_MODE_11BE_EHT160;
+	case WLAN_PHYMODE_11BEA_EHT320:
+		return WMI_HOST_MODE_11BE_EHT320;
+	case WLAN_PHYMODE_11BEG_EHT20:
+		return WMI_HOST_MODE_11BE_EHT20_2G;
+	case WLAN_PHYMODE_11BEG_EHT40:
+	case WLAN_PHYMODE_11BEG_EHT40PLUS:
+	case WLAN_PHYMODE_11BEG_EHT40MINUS:
+		return WMI_HOST_MODE_11BE_EHT40_2G;
+	default:
+		return WMI_HOST_MODE_UNKNOWN;
+	}
+}
+#else
+static WMI_HOST_WLAN_PHY_MODE
+wma_host_to_fw_phymode_11be(enum wlan_phymode host_phymode)
+{
+	return WMI_HOST_MODE_UNKNOWN;
+}
+#endif
+
+WMI_HOST_WLAN_PHY_MODE wma_host_to_fw_phymode(enum wlan_phymode host_phymode)
+{
+	WMI_HOST_WLAN_PHY_MODE fw_phymode;
+
+	switch (host_phymode) {
+	case WLAN_PHYMODE_11A:
+		return WMI_HOST_MODE_11A;
+	case WLAN_PHYMODE_11G:
+		return WMI_HOST_MODE_11G;
+	case WLAN_PHYMODE_11B:
+		return WMI_HOST_MODE_11B;
+	case WLAN_PHYMODE_11G_ONLY:
+		return WMI_HOST_MODE_11GONLY;
+	case WLAN_PHYMODE_11NA_HT20:
+		return WMI_HOST_MODE_11NA_HT20;
+	case WLAN_PHYMODE_11NG_HT20:
+		return WMI_HOST_MODE_11NG_HT20;
+	case WLAN_PHYMODE_11NA_HT40:
+		return WMI_HOST_MODE_11NA_HT40;
+	case WLAN_PHYMODE_11NG_HT40:
+	case WLAN_PHYMODE_11NG_HT40PLUS:
+	case WLAN_PHYMODE_11NG_HT40MINUS:
+		return WMI_HOST_MODE_11NG_HT40;
+	case WLAN_PHYMODE_11AC_VHT20:
+		return WMI_HOST_MODE_11AC_VHT20;
+	case WLAN_PHYMODE_11AC_VHT40:
+		return WMI_HOST_MODE_11AC_VHT40;
+	case WLAN_PHYMODE_11AC_VHT80:
+		return WMI_HOST_MODE_11AC_VHT80;
+	case WLAN_PHYMODE_11AC_VHT20_2G:
+		return WMI_HOST_MODE_11AC_VHT20_2G;
+	case WLAN_PHYMODE_11AC_VHT40PLUS_2G:
+	case WLAN_PHYMODE_11AC_VHT40MINUS_2G:
+	case WLAN_PHYMODE_11AC_VHT40_2G:
+		return WMI_HOST_MODE_11AC_VHT40_2G;
+	case WLAN_PHYMODE_11AC_VHT80_2G:
+		return WMI_HOST_MODE_11AC_VHT80_2G;
+	default:
+		fw_phymode = wma_host_to_fw_phymode_160(host_phymode);
+		if (fw_phymode != WMI_HOST_MODE_UNKNOWN)
+			return fw_phymode;
+		fw_phymode = wma_host_to_fw_phymode_11ax(host_phymode);
+		if (fw_phymode != WMI_HOST_MODE_UNKNOWN)
+			return fw_phymode;
+		return wma_host_to_fw_phymode_11be(host_phymode);
+	}
+}
 
 void wma_objmgr_set_peer_mlme_nss(tp_wma_handle wma, uint8_t *mac_addr,
 				  uint8_t nss)
@@ -1295,51 +1330,21 @@ static void wma_objmgr_set_peer_mlme_type(tp_wma_handle wma,
 }
 
 #ifdef WLAN_FEATURE_11BE_MLO
-
-#define MIN_TIMEOUT_VAL 0
-#define MAX_TIMEOUT_VAL 11
-
-#define TIMEOUT_TO_US 6
-
-/*
- * wma_convert_trans_timeout_us() - API to convert
- * emlsr transition timeout to microseconds. Refer Table 9-401h
- * of IEEE802.11be specification
- * @timeout: EMLSR transition timeout
- *
- * Return: Timeout value in microseconds
- */
-static inline uint32_t
-wma_convert_trans_timeout_us(uint16_t timeout)
-{
-	uint32_t us = 0;
-
-	if (timeout > MIN_TIMEOUT_VAL && timeout < MAX_TIMEOUT_VAL) {
-		/* timeout = 1 is for 128us*/
-		us = (1 << (timeout + TIMEOUT_TO_US));
-	}
-
-	return us;
-}
-
 /**
  * wma_set_mlo_capability() - set MLO caps to the peer assoc request
  * @wma: wma handle
  * @vdev: vdev object
- * @params: Add sta params
  * @req: peer assoc request parameters
  *
  * Return: None
  */
 static void wma_set_mlo_capability(tp_wma_handle wma,
 				   struct wlan_objmgr_vdev *vdev,
-				   tpAddStaParams params,
 				   struct peer_assoc_params *req)
 {
 	uint8_t pdev_id;
 	struct wlan_objmgr_peer *peer;
 	struct wlan_objmgr_psoc *psoc = wma->psoc;
-	uint16_t link_id_bitmap;
 
 	pdev_id = wlan_objmgr_pdev_get_pdev_id(wma->pdev);
 	peer = wlan_objmgr_get_peer(psoc, pdev_id, req->peer_mac,
@@ -1355,68 +1360,18 @@ static void wma_set_mlo_capability(tp_wma_handle wma,
 		req->mlo_params.mlo_assoc_link =
 					wlan_peer_mlme_is_assoc_peer(peer);
 		WLAN_ADDR_COPY(req->mlo_params.mld_mac, peer->mldaddr);
-		if (policy_mgr_ml_link_vdev_need_to_be_disabled(psoc, vdev,
-								true) ||
-		    policy_mgr_is_emlsr_sta_concurrency_present(psoc)) {
-			req->mlo_params.mlo_force_link_inactive = 1;
-			link_id_bitmap = 1 << params->link_id;
-			ml_nlink_set_curr_force_inactive_state(
-					psoc, vdev, link_id_bitmap, LINK_ADD);
-			ml_nlink_init_concurrency_link_request(psoc, vdev);
-		}
-		wma_debug("assoc_link %d" QDF_MAC_ADDR_FMT ", force inactive %d link id %d",
+		wma_debug("assoc_link %d " QDF_MAC_ADDR_FMT,
 			  req->mlo_params.mlo_assoc_link,
-			  QDF_MAC_ADDR_REF(peer->mldaddr),
-			  req->mlo_params.mlo_force_link_inactive,
-			  params->link_id);
-
-		req->mlo_params.emlsr_support = params->emlsr_support;
-		req->mlo_params.ieee_link_id = params->link_id;
-		if (req->mlo_params.emlsr_support) {
-			req->mlo_params.trans_timeout_us =
-			wma_convert_trans_timeout_us(params->emlsr_trans_timeout);
-		}
-		req->mlo_params.msd_cap_support = params->msd_caps_present;
-		req->mlo_params.medium_sync_duration =
-				params->msd_caps.med_sync_duration;
-		req->mlo_params.medium_sync_ofdm_ed_thresh =
-				params->msd_caps.med_sync_ofdm_ed_thresh;
-		req->mlo_params.medium_sync_max_txop_num =
-				params->msd_caps.med_sync_max_txop_num;
-		req->mlo_params.link_switch_in_progress =
-			wlan_vdev_mlme_is_mlo_link_switch_in_progress(vdev);
-		/*
-		 * Set max simultaneous links = 1 for MLSR, 2 for MLMR. The +1
-		 * is added as per the agreement with FW for backward
-		 * compatibility purposes. Our internal structures still
-		 * conform to the values as per spec i.e. 0 = MLSR, 1 = MLMR.
-		 */
-		req->mlo_params.max_num_simultaneous_links =
-			wlan_mlme_get_sta_mlo_simultaneous_links(psoc) + 1;
+			  QDF_MAC_ADDR_REF(peer->mldaddr));
 	} else {
 		wma_debug("Peer MLO context is NULL");
 		req->mlo_params.mlo_enabled = false;
-		req->mlo_params.emlsr_support = false;
 	}
 	wlan_objmgr_peer_release_ref(peer, WLAN_LEGACY_WMA_ID);
-}
-
-static void wma_set_mlo_assoc_vdev(struct wlan_objmgr_vdev *vdev,
-				   struct peer_assoc_params *req)
-{
-	if (wlan_vdev_mlme_is_mlo_vdev(vdev) &&
-	    !wlan_vdev_mlme_is_mlo_link_vdev(vdev))
-		req->is_assoc_vdev = true;
 }
 #else
 static inline void wma_set_mlo_capability(tp_wma_handle wma,
 					  struct wlan_objmgr_vdev *vdev,
-					  tpAddStaParams params,
-					  struct peer_assoc_params *req)
-{
-}
-
-static inline void wma_set_mlo_assoc_vdev(struct wlan_objmgr_vdev *vdev,
 					  struct peer_assoc_params *req)
 {
 }
@@ -1598,6 +1553,7 @@ QDF_STATUS wma_send_peer_assoc(tp_wma_handle wma,
 	}
 
 	if (params->ch_width) {
+		cmd->bw_40 = 1;
 		cmd->peer_rate_caps |= WMI_RC_CW40_FLAG;
 		if (params->fShortGI40Mhz)
 			cmd->peer_rate_caps |= WMI_RC_SGI_FLAG;
@@ -1605,23 +1561,14 @@ QDF_STATUS wma_send_peer_assoc(tp_wma_handle wma,
 		cmd->peer_rate_caps |= WMI_RC_SGI_FLAG;
 	}
 
-	switch (params->ch_width) {
-	case CH_WIDTH_320MHZ:
-		wma_set_peer_assoc_params_bw_320(cmd, params->ch_width);
-		fallthrough;
-	case CH_WIDTH_80P80MHZ:
-	case CH_WIDTH_160MHZ:
-		cmd->bw_160 = 1;
-		fallthrough;
-	case CH_WIDTH_80MHZ:
+	if (params->ch_width == CH_WIDTH_80MHZ)
 		cmd->bw_80 = 1;
-		fallthrough;
-	case CH_WIDTH_40MHZ:
-		cmd->bw_40 = 1;
-		fallthrough;
-	default:
-		break;
-	}
+	else if (params->ch_width == CH_WIDTH_160MHZ)
+		cmd->bw_160 = 1;
+	else if (params->ch_width == CH_WIDTH_80P80MHZ)
+		cmd->bw_160 = 1;
+
+	wma_set_peer_assoc_params_bw_320(cmd, params->ch_width);
 
 	cmd->peer_vht_caps = params->vht_caps;
 	if (params->p2pCapableSta) {
@@ -1677,9 +1624,9 @@ QDF_STATUS wma_send_peer_assoc(tp_wma_handle wma,
 #ifdef FEATURE_WLAN_WAPI
 	if (params->encryptType == eSIR_ED_WPI) {
 		ret = wma_vdev_set_param(wma->wmi_handle, params->smesessionId,
-				      wmi_vdev_param_drop_unencry, false);
+				      WMI_VDEV_PARAM_DROP_UNENCRY, false);
 		if (ret) {
-			wma_err("Set wmi_vdev_param_drop_unencry Param status:%d",
+			wma_err("Set WMI_VDEV_PARAM_DROP_UNENCRY Param status:%d",
 				ret);
 			qdf_mem_free(cmd);
 			return ret;
@@ -1768,9 +1715,7 @@ QDF_STATUS wma_send_peer_assoc(tp_wma_handle wma,
 		}
 	}
 
-	wma_set_mlo_capability(wma, intr->vdev, params, cmd);
-
-	wma_set_mlo_assoc_vdev(intr->vdev, cmd);
+	wma_set_mlo_capability(wma, intr->vdev, cmd);
 
 	wma_debug("rx_max_rate %d, rx_mcs %x, tx_max_rate %d, tx_mcs: %x num rates %d need 4 way %d",
 		  cmd->rx_max_rate, cmd->rx_mcs_set, cmd->tx_max_rate,
@@ -1788,14 +1733,12 @@ QDF_STATUS wma_send_peer_assoc(tp_wma_handle wma,
 
 	wma_populate_peer_he_cap(cmd, params);
 	wma_populate_peer_eht_cap(cmd, params);
-	wma_populate_peer_puncture(cmd, des_chan);
-	wma_populate_peer_mlo_cap(cmd, params);
 	if (!wma_is_vdev_in_ap_mode(wma, params->smesessionId))
 		intr->nss = cmd->peer_nss;
 	wma_objmgr_set_peer_mlme_nss(wma, cmd->peer_mac, cmd->peer_nss);
 
 	/* Till conversion is not done in WMI we need to fill fw phy mode */
-	cmd->peer_phymode = wmi_host_to_fw_phymode(phymode);
+	cmd->peer_phymode = wma_host_to_fw_phymode(phymode);
 
 	keymgmt = wlan_crypto_get_param(intr->vdev, WLAN_CRYPTO_PARAM_KEY_MGMT);
 	authmode = wlan_crypto_get_param(intr->vdev,
@@ -1866,7 +1809,7 @@ void wma_update_protection_mode(tp_wma_handle wma, uint8_t vdev_id,
 	prot_mode = llbcoexist ? IEEE80211_PROT_CTSONLY : IEEE80211_PROT_NONE;
 
 	ret = wma_vdev_set_param(wma->wmi_handle, vdev_id,
-					      wmi_vdev_param_protection_mode,
+					      WMI_VDEV_PARAM_PROTECTION_MODE,
 					      prot_mode);
 
 	if (QDF_IS_STATUS_ERROR(ret))
@@ -1883,7 +1826,7 @@ wma_update_beacon_interval(tp_wma_handle wma, uint8_t vdev_id,
 	QDF_STATUS ret;
 
 	ret = wma_vdev_set_param(wma->wmi_handle, vdev_id,
-					      wmi_vdev_param_beacon_interval,
+					      WMI_VDEV_PARAM_BEACON_INTERVAL,
 					      beaconInterval);
 
 	if (QDF_IS_STATUS_ERROR(ret))
@@ -1916,7 +1859,7 @@ wma_update_bss_color(tp_wma_handle wma, uint8_t vdev_id,
 	wma_nofl_debug("vdev: %d, update bss color, HE_OPS: 0x%x",
 		       vdev_id, dword_he_ops);
 	ret = wma_vdev_set_param(wma->wmi_handle, vdev_id,
-			      wmi_vdev_param_he_bss_color, dword_he_ops);
+			      WMI_VDEV_PARAM_BSS_COLOR, dword_he_ops);
 	if (QDF_IS_STATUS_ERROR(ret))
 		wma_err("Failed to update HE operations");
 }
@@ -1974,7 +1917,7 @@ void wma_update_rts_params(tp_wma_handle wma, uint32_t value)
 			continue;
 		ret = wma_vdev_set_param(wma->wmi_handle,
 					 vdev_id,
-					 wmi_vdev_param_rts_threshold,
+					 WMI_VDEV_PARAM_RTS_THRESHOLD,
 					 value);
 		if (QDF_IS_STATUS_ERROR(ret))
 			wma_err("Update cfg param fail for vdevId %d", vdev_id);
@@ -1992,13 +1935,94 @@ void wma_update_frag_params(tp_wma_handle wma, uint32_t value)
 		if (!vdev)
 			continue;
 		ret = wma_vdev_set_param(wma->wmi_handle, vdev_id,
-					 wmi_vdev_param_fragmentation_threshold,
+					 WMI_VDEV_PARAM_FRAGMENTATION_THRESHOLD,
 					 value);
 		if (QDF_IS_STATUS_ERROR(ret))
 			wma_err("Update cfg params failed for vdevId %d",
 				 vdev_id);
 	}
 }
+
+#ifdef FEATURE_WLAN_WAPI
+#define WPI_IV_LEN 16
+#if defined(CONFIG_LITHIUM) || defined(CONFIG_BERYLLIUM)
+/**
+ * wma_fill_in_wapi_key_params() - update key parameters about wapi
+ * @key_params: wma key parameters
+ * @params: parameters pointer to be set
+ * @mode: operation mode
+ *
+ * Return: None
+ */
+static inline void wma_fill_in_wapi_key_params(
+		struct wma_set_key_params *key_params,
+		struct set_key_params *params, uint8_t mode)
+{
+	/*
+	 * Since MCL shares same FW with WIN for Napier/Hasting, FW WAPI logic
+	 * is fit for WIN, change it to align with WIN.
+	 */
+	unsigned char iv_init_ap[16] = { 0x5c, 0x36, 0x5c, 0x36, 0x5c, 0x36,
+					 0x5c, 0x36, 0x5c, 0x36, 0x5c, 0x36,
+					 0x5c, 0x36, 0x5c, 0x37};
+	unsigned char iv_init_sta[16] = { 0x5c, 0x36, 0x5c, 0x36, 0x5c, 0x36,
+					  0x5c, 0x36, 0x5c, 0x36, 0x5c, 0x36,
+					  0x5c, 0x36, 0x5c, 0x36};
+
+	if (mode == wlan_op_mode_ap) {
+		qdf_mem_copy(params->rx_iv, iv_init_sta,
+			     WPI_IV_LEN);
+		qdf_mem_copy(params->tx_iv, iv_init_ap,
+			     WPI_IV_LEN);
+	} else {
+		qdf_mem_copy(params->rx_iv, iv_init_ap,
+			     WPI_IV_LEN);
+		qdf_mem_copy(params->tx_iv, iv_init_sta,
+			     WPI_IV_LEN);
+	}
+
+	params->key_txmic_len = WMA_TXMIC_LEN;
+	params->key_rxmic_len = WMA_RXMIC_LEN;
+
+	params->key_cipher = WMI_CIPHER_WAPI;
+}
+#else
+static inline void wma_fill_in_wapi_key_params(
+		struct wma_set_key_params *key_params,
+		struct set_key_params *params, uint8_t mode)
+{
+	/*initialize receive and transmit IV with default values */
+	/* **Note: tx_iv must be sent in reverse** */
+	unsigned char tx_iv[16] = { 0x36, 0x5c, 0x36, 0x5c, 0x36, 0x5c,
+				    0x36, 0x5c, 0x36, 0x5c, 0x36, 0x5c,
+				    0x36, 0x5c, 0x36, 0x5c};
+	unsigned char rx_iv[16] = { 0x5c, 0x36, 0x5c, 0x36, 0x5c, 0x36,
+				    0x5c, 0x36, 0x5c, 0x36, 0x5c, 0x36,
+				    0x5c, 0x36, 0x5c, 0x37};
+	if (mode == wlan_op_mode_ap) {
+		/* Authenticator initializes the value of PN as
+		 * 0x5C365C365C365C365C365C365C365C36 for MCastkeyUpdate
+		 */
+		if (key_params->unicast)
+			tx_iv[0] = 0x37;
+
+		rx_iv[WPI_IV_LEN - 1] = 0x36;
+	} else {
+		if (!key_params->unicast)
+			rx_iv[WPI_IV_LEN - 1] = 0x36;
+	}
+
+	params->key_txmic_len = WMA_TXMIC_LEN;
+	params->key_rxmic_len = WMA_RXMIC_LEN;
+
+	qdf_mem_copy(params->rx_iv, &rx_iv,
+		     WPI_IV_LEN);
+	qdf_mem_copy(params->tx_iv, &tx_iv,
+		     WPI_IV_LEN);
+	params->key_cipher = WMI_CIPHER_WAPI;
+}
+#endif
+#endif
 
 /**
  * wma_process_update_edca_param_req() - update EDCA params
@@ -2020,18 +2044,12 @@ QDF_STATUS wma_process_update_edca_param_req(WMA_HANDLE handle,
 	uint8_t vdev_id;
 	QDF_STATUS status;
 	void *soc = cds_get_context(QDF_MODULE_ID_SOC);
-	uint8_t *debug_str;
-	uint32_t len = 0;
 
 	vdev_id = edca_params->vdev_id;
 	if (!wma_is_vdev_valid(vdev_id)) {
 		wma_err("vdev id:%d is not active ", vdev_id);
 		goto fail;
 	}
-
-	debug_str = qdf_mem_malloc(WMA_WMM_DEBUG_STRING_SIZE);
-	if (!debug_str)
-		goto fail;
 
 	for (ac = 0; ac < QCA_WLAN_AC_ALL; ac++) {
 		switch (ac) {
@@ -2048,22 +2066,16 @@ QDF_STATUS wma_process_update_edca_param_req(WMA_HANDLE handle,
 			edca_record = &edca_params->acvo;
 			break;
 		default:
-			qdf_mem_free(debug_str);
 			goto fail;
 		}
 
 		wma_update_edca_params_for_ac(edca_record, &wmm_param[ac], ac,
-					      edca_params->mu_edca_params,
-					      debug_str,
-					      WMA_WMM_DEBUG_STRING_SIZE, &len);
+				edca_params->mu_edca_params);
 
 		ol_tx_wmm_param.ac[ac].aifs = wmm_param[ac].aifs;
 		ol_tx_wmm_param.ac[ac].cwmin = wmm_param[ac].cwmin;
 		ol_tx_wmm_param.ac[ac].cwmax = wmm_param[ac].cwmax;
 	}
-
-	wma_nofl_debug("WMM params: %s", debug_str);
-	qdf_mem_free(debug_str);
 
 	status = wmi_unified_process_update_edca_param(wma_handle->wmi_handle,
 						vdev_id,
@@ -2079,7 +2091,7 @@ QDF_STATUS wma_process_update_edca_param_req(WMA_HANDLE handle,
 	return QDF_STATUS_SUCCESS;
 
 fail:
-	wma_err("Failed to set WMM Parameters");
+	wma_err("Failed to set WMM Paremeters");
 	return QDF_STATUS_E_FAILURE;
 }
 
@@ -2099,6 +2111,8 @@ static int wmi_unified_probe_rsp_tmpl_send(tp_wma_handle wma,
 	struct ieee80211_frame *wh;
 	struct wmi_probe_resp_params params;
 
+	wma_debug("Send probe response template for vdev %d", vdev_id);
+
 	/*
 	 * Make the TSF offset negative so probe response in the same
 	 * staggered batch have the same TSF.
@@ -2111,8 +2125,6 @@ static int wmi_unified_probe_rsp_tmpl_send(tp_wma_handle wma,
 
 	params.prb_rsp_template_len = probe_rsp_info->probeRespTemplateLen;
 	params.prb_rsp_template_frm = probe_rsp_info->probeRespTemplate;
-	params.go_ignore_non_p2p_probe_req =
-		probe_rsp_info->go_ignore_non_p2p_probe_req;
 
 	return wmi_unified_probe_rsp_tmpl_send_cmd(wma->wmi_handle, vdev_id,
 						   &params);
@@ -2161,15 +2173,6 @@ static void wma_upt_mlo_partner_info(struct beacon_tmpl_params *params,
 }
 #endif
 
-/*
- * csa_event_bitmap is used to indicate to FW when to
- * send the CSA switch count status from FW to host.
- * See WMI_CSA_EVENT_BMAP for more information.
- * If CSA switch count event is needed to be sent when
- * the switch count is 1 set the bitmap to
- * CSA_EVENT_BITMAP_FW_OFFLOAD (0X80000002).
- */
-#define CSA_EVENT_BITMAP_FW_OFFLOAD 0X80000002
 /**
  * wma_unified_bcn_tmpl_send() - send beacon template to fw
  * @wma:wma handle
@@ -2192,15 +2195,13 @@ static QDF_STATUS wma_unified_bcn_tmpl_send(tp_wma_handle wma,
 	uint16_t p2p_ie_len = 0;
 	uint64_t adjusted_tsf_le;
 	struct ieee80211_frame *wh;
-	bool csa_tx_offload;
 
 	if (!wma_is_vdev_valid(vdev_id)) {
 		wma_err("vdev id:%d is not active ", vdev_id);
 		return QDF_STATUS_E_INVAL;
 	}
 
-	wma_nofl_debug("vdev %d: bcn update reason %d", vdev_id,
-		       bcn_info->reason);
+	wma_nofl_debug("Send beacon template for vdev %d", vdev_id);
 
 	if (bcn_info->p2pIeOffset) {
 		p2p_ie = bcn_info->beacon + bcn_info->p2pIeOffset;
@@ -2265,22 +2266,6 @@ static QDF_STATUS wma_unified_bcn_tmpl_send(tp_wma_handle wma,
 
 	wma_upt_mlo_partner_info(&params, bcn_info, bytes_to_strip);
 
-	csa_tx_offload = wlan_psoc_nif_fw_ext_cap_get(wma->psoc,
-						      WLAN_SOC_CEXT_CSA_TX_OFFLOAD);
-
-	/*
-	 * Set value of csa_event_bitmap to CSA_EVENT_BITMAP_FW_OFFLOAD,
-	 * if csa_tx_offload is enabled. This indicates FW to send the
-	 * CSA event to HOST when CSA down count is set to 1 instead 0.
-	 * When FW sends the event at CSA down count 0, it requests HOST
-	 * to issue VDEV restart 1TBTT timeout post beacon with
-	 * CSA down count 1 is sent. During this 1TBTT window,
-	 * frames might still get sent on the old channel.
-	 */
-	if ((bcn_info->csa_count_offset || bcn_info->ecsa_count_offset) &&
-	    csa_tx_offload)
-		params.csa_event_bitmap = CSA_EVENT_BITMAP_FW_OFFLOAD;
-
 	ret = wmi_unified_beacon_tmpl_send_cmd(wma->wmi_handle,
 				 &params);
 	if (QDF_IS_STATUS_ERROR(ret))
@@ -2342,16 +2327,6 @@ static QDF_STATUS wma_store_bcn_tmpl(tp_wma_handle wma, uint8_t vdev_id,
 		bcn->p2p_ie_offset = bcn_info->p2pIeOffset - 4;
 	else
 		bcn->p2p_ie_offset = bcn_info->p2pIeOffset;
-
-	if (bcn_info->csa_count_offset > 3)
-		bcn->csa_count_offset = bcn_info->csa_count_offset - 4;
-	else
-		bcn->csa_count_offset = bcn_info->csa_count_offset;
-
-	if (bcn_info->ecsa_count_offset > 3)
-		bcn->ecsa_count_offset = bcn_info->ecsa_count_offset - 4;
-	else
-		bcn->ecsa_count_offset = bcn_info->ecsa_count_offset;
 
 	bcn_payload = qdf_nbuf_data(bcn->buf);
 	if (bcn->tim_ie_offset) {
@@ -2430,12 +2405,8 @@ int wma_tbttoffset_update_event_handler(void *handle, uint8_t *event,
 		bcn_info.p2pIeOffset = bcn->p2p_ie_offset;
 		bcn_info.beaconLength = bcn->len;
 		bcn_info.timIeOffset = bcn->tim_ie_offset;
-		bcn_info.csa_count_offset = bcn->csa_count_offset;
-		bcn_info.ecsa_count_offset = bcn->ecsa_count_offset;
 		qdf_spin_unlock_bh(&bcn->lock);
 
-		wma_err_rl("Update beacon template for vdev %d due to TBTT offset update",
-			   if_id);
 		/* Update beacon template in firmware */
 		wma_unified_bcn_tmpl_send(wma, if_id, &bcn_info, 0);
 	}
@@ -2465,7 +2436,7 @@ static int wma_p2p_go_set_beacon_ie(t_wma_handle *wma_handle,
  * @wma: wma handle
  * @probe_rsp_info: probe response info
  *
- * This function sends probe response template to fw which
+ * This funciton sends probe response template to fw which
  * firmware will use in case of probe response offload.
  *
  * Return: none
@@ -2495,6 +2466,7 @@ void wma_send_probe_rsp_tmpl(tp_wma_handle wma,
 
 	if (wmi_service_enabled(wma->wmi_handle,
 				   wmi_service_beacon_offload)) {
+		wma_nofl_debug("Beacon Offload Enabled Sending Unified command");
 		if (wmi_unified_probe_rsp_tmpl_send(wma, vdev_id,
 						    probe_rsp_info) < 0) {
 			wma_err("wmi_unified_probe_rsp_tmpl_send Failed");
@@ -2526,8 +2498,6 @@ QDF_STATUS wma_set_ap_vdev_up(tp_wma_handle wma, uint8_t vdev_id)
 	}
 	wma_set_sap_keepalive(wma, vdev_id);
 	wma_set_vdev_mgmt_rate(wma, vdev_id);
-	wma_vdev_set_he_bss_params(wma, vdev_id, &mlme_obj->proto.he_ops_info);
-	mlme_sr_update(vdev, true);
 
 	return status;
 }
@@ -2537,7 +2507,7 @@ QDF_STATUS wma_set_ap_vdev_up(tp_wma_handle wma, uint8_t vdev_id)
  * @wma: wma handle
  * @bcn_info: beacon info
  *
- * This function store beacon template locally and
+ * This funciton store beacon template locally and
  * update keep alive parameters
  *
  * Return: none
@@ -2549,6 +2519,7 @@ void wma_send_beacon(tp_wma_handle wma, tpSendbeaconParams bcn_info)
 	uint8_t *p2p_ie;
 	struct sAniBeaconStruct *beacon;
 
+	wma_nofl_debug("Beacon update reason %d", bcn_info->reason);
 	beacon = (struct sAniBeaconStruct *) (bcn_info->beacon);
 	if (wma_find_vdev_id_by_addr(wma, beacon->macHdr.sa, &vdev_id)) {
 		wma_err("failed to get vdev id");
@@ -2612,7 +2583,7 @@ void wma_set_keepalive_req(tp_wma_handle wma,
  * wma_beacon_miss_handler() - beacon miss event handler
  * @wma: wma handle
  * @vdev_id: vdev id
- * @rssi: rssi value
+ * @riis: rssi value
  *
  * This function send beacon miss indication to upper layers.
  *
@@ -2791,12 +2762,12 @@ static inline void wma_mgmt_pktdump_rx_handler(
  * Return: 0 for success or error code
  */
 static int wma_process_mgmt_tx_completion(tp_wma_handle wma_handle,
-					  uint32_t desc_id, uint32_t status,
-					  uint32_t vdev_id,  int32_t peer_rssi)
+					  uint32_t desc_id, uint32_t status)
 {
 	struct wlan_objmgr_pdev *pdev;
 	qdf_nbuf_t buf = NULL;
 	QDF_STATUS ret;
+	uint8_t vdev_id = 0;
 	struct wmi_mgmt_params mgmt_params = {};
 
 	if (wma_validate_handle(wma_handle))
@@ -2817,16 +2788,10 @@ static int wma_process_mgmt_tx_completion(tp_wma_handle wma_handle,
 	if (buf)
 		wma_mgmt_unmap_buf(wma_handle, buf);
 
+	vdev_id = mgmt_txrx_get_vdev_id(pdev, desc_id);
+	mgmt_params.vdev_id = vdev_id;
 
-	if (vdev_id == INVALID_VDEV_ID)
-		mgmt_params.vdev_id = mgmt_txrx_get_vdev_id(pdev, desc_id);
-	else
-		mgmt_params.vdev_id = vdev_id;
-
-	mgmt_params.peer_rssi = peer_rssi;
-
-	wma_mgmt_pktdump_tx_handler(wma_handle, buf, mgmt_params.vdev_id,
-				    status);
+	wma_mgmt_pktdump_tx_handler(wma_handle, buf, vdev_id, status);
 	ret = mgmt_txrx_tx_completion_handler(pdev, desc_id, status,
 					      &mgmt_params);
 
@@ -2873,7 +2838,6 @@ int wma_mgmt_tx_completion_handler(void *handle, uint8_t *cmpl_event_params,
 	tp_wma_handle wma_handle = (tp_wma_handle)handle;
 	WMI_MGMT_TX_COMPLETION_EVENTID_param_tlvs *param_buf;
 	wmi_mgmt_tx_compl_event_fixed_param *cmpl_params;
-	uint8_t vdev_id = INVALID_VDEV_ID;
 
 	param_buf = (WMI_MGMT_TX_COMPLETION_EVENTID_param_tlvs *)
 		cmpl_event_params;
@@ -2896,12 +2860,8 @@ int wma_mgmt_tx_completion_handler(void *handle, uint8_t *cmpl_event_params,
 						    &params);
 	}
 
-	if (WMI_VDEV_ID_VALID_FROM_INFO_GET(cmpl_params->info))
-		vdev_id = WMI_VDEV_ID_FROM_INFO_GET(cmpl_params->info);
-
 	wma_process_mgmt_tx_completion(wma_handle, cmpl_params->desc_id,
-				       cmpl_params->status, vdev_id,
-				       cmpl_params->ack_rssi);
+				       cmpl_params->status);
 
 	return 0;
 }
@@ -2975,8 +2935,7 @@ int wma_mgmt_tx_bundle_completion_handler(void *handle, uint8_t *buf,
 		}
 
 		wma_process_mgmt_tx_completion(wma_handle,
-					       desc_ids[i], status[i],
-					       INVALID_VDEV_ID, 0);
+					       desc_ids[i], status[i]);
 	}
 	return 0;
 }
@@ -3020,27 +2979,28 @@ void wma_process_update_opmode(tp_wma_handle wma_handle,
 	wlan_peer_obj_unlock(peer);
 	wlan_objmgr_peer_release_ref(peer, WLAN_LEGACY_WMA_ID);
 
-	fw_phymode = wmi_host_to_fw_phymode(peer_phymode);
+	fw_phymode = wma_host_to_fw_phymode(peer_phymode);
 
 	ch_width = wmi_get_ch_width_from_phy_mode(wma_handle->wmi_handle,
 						  fw_phymode);
-	wma_debug("ch_width: %d, fw phymode: %d peer_phymode: %d, op_mode: %d",
-		  ch_width, fw_phymode, peer_phymode,
-		  update_vht_opmode->opMode);
-
+	wma_debug("ch_width: %d, fw phymode: %d peer_phymode %d",
+		  ch_width, fw_phymode, peer_phymode);
 	if (ch_width < update_vht_opmode->opMode) {
 		wma_err("Invalid peer bw update %d, self bw %d",
 			update_vht_opmode->opMode, ch_width);
 		return;
 	}
 
+	wma_debug("opMode = %d", update_vht_opmode->opMode);
 	wma_set_peer_param(wma_handle, update_vht_opmode->peer_mac,
-			   WMI_HOST_PEER_CHWIDTH, update_vht_opmode->opMode,
+			   WMI_PEER_CHWIDTH, update_vht_opmode->opMode,
 			   update_vht_opmode->smesessionId);
 
-	wma_set_peer_param(wma_handle, update_vht_opmode->peer_mac,
-			   WMI_HOST_PEER_PHYMODE,
-			   fw_phymode, update_vht_opmode->smesessionId);
+	/* send PHYmode only for 11ax capable targets */
+	if (IS_FEATURE_SUPPORTED_BY_FW(DOT11AX))
+		wma_set_peer_param(wma_handle, update_vht_opmode->peer_mac,
+				   WMI_PEER_PHYMODE,
+				   fw_phymode, update_vht_opmode->smesessionId);
 }
 
 /**
@@ -3075,7 +3035,7 @@ void wma_process_update_rx_nss(tp_wma_handle wma_handle,
 	wma_debug("Rx Nss = %d", update_rx_nss->rxNss);
 
 	wma_set_peer_param(wma_handle, update_rx_nss->peer_mac,
-			   WMI_HOST_PEER_NSS, update_rx_nss->rxNss,
+			   WMI_PEER_NSS, update_rx_nss->rxNss,
 			   update_rx_nss->smesessionId);
 }
 
@@ -3092,7 +3052,7 @@ void wma_process_update_membership(tp_wma_handle wma_handle,
 	wma_debug("membership = %x ", membership->membership);
 
 	wma_set_peer_param(wma_handle, membership->peer_mac,
-			   WMI_HOST_PEER_MEMBERSHIP, membership->membership,
+			   WMI_PEER_MEMBERSHIP, membership->membership,
 			   membership->smesessionId);
 }
 
@@ -3109,7 +3069,7 @@ void wma_process_update_userpos(tp_wma_handle wma_handle,
 	wma_debug("userPos = %x ", userpos->userPos);
 
 	wma_set_peer_param(wma_handle, userpos->peer_mac,
-			   WMI_HOST_PEER_USERPOS, userpos->userPos,
+			   WMI_PEER_USERPOS, userpos->userPos,
 			   userpos->smesessionId);
 
 	/* Now that membership/userpos is updated in fw,
@@ -3124,9 +3084,9 @@ QDF_STATUS wma_set_cts2self_for_p2p_go(void *wma_handle,
 {
 	int32_t ret;
 	tp_wma_handle wma = (tp_wma_handle)wma_handle;
-	struct pdev_params pdevparam = {};
+	struct pdev_params pdevparam;
 
-	pdevparam.param_id = wmi_pdev_param_cts2self_for_p2p_go_config;
+	pdevparam.param_id = WMI_PDEV_PARAM_CTS2SELF_FOR_P2P_GO_CONFIG;
 	pdevparam.param_value = cts2self_for_p2p_go;
 
 	ret = wmi_unified_pdev_param_send(wma->wmi_handle,
@@ -3148,7 +3108,7 @@ QDF_STATUS wma_set_cts2self_for_p2p_go(void *wma_handle,
 /**
  * wma_set_htconfig() - set ht config parameters to target
  * @vdev_id: vdev id
- * @ht_capab: ht capability
+ * @ht_capab: ht capablity
  * @value: value of ht param
  *
  * Return: QDF status
@@ -3164,17 +3124,17 @@ QDF_STATUS wma_set_htconfig(uint8_t vdev_id, uint16_t ht_capab, int value)
 	switch (ht_capab) {
 	case WNI_CFG_HT_CAP_INFO_ADVANCE_CODING:
 		ret = wma_vdev_set_param(wma->wmi_handle, vdev_id,
-						      wmi_vdev_param_ldpc,
+						      WMI_VDEV_PARAM_LDPC,
 						      value);
 		break;
 	case WNI_CFG_HT_CAP_INFO_TX_STBC:
 		ret = wma_vdev_set_param(wma->wmi_handle, vdev_id,
-						      wmi_vdev_param_tx_stbc,
+						      WMI_VDEV_PARAM_TX_STBC,
 						      value);
 		break;
 	case WNI_CFG_HT_CAP_INFO_RX_STBC:
 		ret = wma_vdev_set_param(wma->wmi_handle, vdev_id,
-						      wmi_vdev_param_rx_stbc,
+						      WMI_VDEV_PARAM_RX_STBC,
 						      value);
 		break;
 	case WNI_CFG_HT_CAP_INFO_SHORT_GI_20MHZ:
@@ -3182,7 +3142,7 @@ QDF_STATUS wma_set_htconfig(uint8_t vdev_id, uint16_t ht_capab, int value)
 		wma_err("ht_capab = %d, value = %d", ht_capab,
 			 value);
 		ret = wma_vdev_set_param(wma->wmi_handle, vdev_id,
-						wmi_vdev_param_sgi, value);
+						WMI_VDEV_PARAM_SGI, value);
 		if (ret == QDF_STATUS_SUCCESS)
 			wma->interfaces[vdev_id].config.shortgi = value;
 		break;
@@ -3390,8 +3350,7 @@ int wma_process_rmf_frame(tp_wma_handle wma_handle,
 			return -EINVAL;
 		}
 
-		if (iface->type == WMI_VDEV_TYPE_NDI ||
-		    iface->type == WMI_VDEV_TYPE_NAN) {
+		if (iface->type == WMI_VDEV_TYPE_NDI) {
 			hdr_len = IEEE80211_CCMP_HEADERLEN;
 			mic_len = IEEE80211_CCMP_MICLEN;
 		} else {
@@ -3475,7 +3434,7 @@ int wma_process_rmf_frame(tp_wma_handle wma_handle,
 				return -EINVAL;
 			}
 		} else {
-			wma_err_rl("Rx unprotected unicast mgmt frame");
+			wma_err("Rx unprotected unicast mgmt frame");
 			rx_pkt->pkt_meta.dpuFeedback =
 				DPU_FEEDBACK_UNPROTECTED_ERROR;
 		}
@@ -3542,16 +3501,14 @@ wma_check_and_process_rmf_frame(tp_wma_handle wma_handle,
 	struct ieee80211_frame *hdr = *wh;
 
 	iface = &(wma_handle->interfaces[vdev_id]);
-	if ((iface->type != WMI_VDEV_TYPE_NDI &&
-	     iface->type != WMI_VDEV_TYPE_NAN) && !iface->rmfEnabled)
+	if (iface->type != WMI_VDEV_TYPE_NDI && !iface->rmfEnabled)
 		return 0;
 
 	if (qdf_is_macaddr_group((struct qdf_mac_addr *)(hdr->i_addr1)) ||
 	    qdf_is_macaddr_broadcast((struct qdf_mac_addr *)(hdr->i_addr1)) ||
 	    wma_get_peer_pmf_status(wma_handle, hdr->i_addr2) ||
-	    ((iface->type == WMI_VDEV_TYPE_NDI ||
-	      iface->type == WMI_VDEV_TYPE_NAN) &&
-	     (hdr->i_fc[1] & IEEE80211_FC1_WEP))) {
+	    (iface->type == WMI_VDEV_TYPE_NDI &&
+	    (hdr->i_fc[1] & IEEE80211_FC1_WEP))) {
 		status = wma_process_rmf_frame(wma_handle, iface, hdr,
 					       rx_pkt, buf);
 		if (status)
@@ -3567,7 +3524,7 @@ wma_check_and_process_rmf_frame(tp_wma_handle wma_handle,
 }
 
 /**
- * wma_is_pkt_drop_candidate() - check if the mgmt frame should be dropped
+ * wma_is_pkt_drop_candidate() - check if the mgmt frame should be droppped
  * @wma_handle: wma handle
  * @peer_addr: peer MAC address
  * @bssid: BSSID Address
@@ -3576,7 +3533,7 @@ wma_check_and_process_rmf_frame(tp_wma_handle wma_handle,
  * This function is used to decide if a particular management frame should be
  * dropped to prevent DOS attack. Timestamp is used to decide the DOS attack.
  *
- * Return: true if the packet should be dropped and false otherwise
+ * Return: true if the packet should be dropped and false oterwise
  */
 static bool wma_is_pkt_drop_candidate(tp_wma_handle wma_handle,
 				      uint8_t *peer_addr, uint8_t *bssid,
@@ -3755,21 +3712,6 @@ int wma_form_rx_packet(qdf_nbuf_t buf,
 								 buf);
 			if (status)
 				return status;
-		} else if (mgt_subtype == MGMT_SUBTYPE_ACTION) {
-			/* NAN Action frame */
-			vdev_id = wlan_nan_get_vdev_id_from_bssid(
-							wma_handle->pdev,
-							wh->i_addr3,
-							WLAN_ACTION_OUI_ID);
-
-			if (vdev_id != WMA_INVALID_VDEV_ID) {
-				status = wma_check_and_process_rmf_frame(
-								wma_handle,
-								vdev_id, &wh,
-								rx_pkt, buf);
-				if (status)
-					return status;
-			}
 		}
 	}
 
@@ -3903,7 +3845,7 @@ static int wma_mgmt_rx_process(void *handle, uint8_t *data,
 	/*
 	 * Allocate the memory for this rx packet, add extra 100 bytes for:-
 	 *
-	 * 1.  Filling the missing RSN capabilities by some APs, which fill the
+	 * 1.  Filling the missing RSN capabilites by some APs, which fill the
 	 *     RSN IE length as extra 2 bytes but dont fill the IE data with
 	 *     capabilities, resulting in failure in unpack core due to length
 	 *     mismatch. Check sir_validate_and_rectify_ies for more info.
@@ -4000,15 +3942,13 @@ QDF_STATUS wma_de_register_mgmt_frm_client(void)
 QDF_STATUS wma_register_roaming_callbacks(
 	QDF_STATUS (*csr_roam_auth_event_handle_cb)(struct mac_context *mac,
 						    uint8_t vdev_id,
-						    struct qdf_mac_addr bssid,
-						    uint32_t akm),
+						    struct qdf_mac_addr bssid),
 	pe_roam_synch_fn_t pe_roam_synch_cb,
 	QDF_STATUS (*pe_disconnect_cb) (struct mac_context *mac,
 					uint8_t vdev_id,
 					uint8_t *deauth_disassoc_frame,
 					uint16_t deauth_disassoc_frame_len,
-					uint16_t reason_code),
-	set_ies_fn_t pe_roam_set_ie_cb)
+					uint16_t reason_code))
 {
 
 	tp_wma_handle wma = cds_get_context(QDF_MODULE_ID_WMA);
@@ -4019,7 +3959,6 @@ QDF_STATUS wma_register_roaming_callbacks(
 	wma->csr_roam_auth_event_handle_cb = csr_roam_auth_event_handle_cb;
 	wma->pe_roam_synch_cb = pe_roam_synch_cb;
 	wma->pe_disconnect_cb = pe_disconnect_cb;
-	wma->pe_roam_set_ie_cb = pe_roam_set_ie_cb;
 	wma_debug("Registered roam synch callbacks with WMA successfully");
 
 	return QDF_STATUS_SUCCESS;
@@ -4189,101 +4128,4 @@ QDF_STATUS wma_mgmt_frame_fill_peer_cb(struct wlan_objmgr_peer *peer,
 
 	return QDF_STATUS_SUCCESS;
 }
-
-QDF_STATUS
-wma_update_edca_pifs_param(WMA_HANDLE handle,
-			   struct edca_pifs_vparam *edca_pifs_param)
-{
-	tp_wma_handle wma_handle = (tp_wma_handle) handle;
-	QDF_STATUS status;
-
-	status = wmi_unified_update_edca_pifs_param(wma_handle->wmi_handle,
-						    edca_pifs_param);
-
-	if (QDF_IS_STATUS_ERROR(status))
-		wma_err("Failed to set EDCA/PIFS Parameters");
-
-	return status;
-}
 #endif
-
-QDF_STATUS
-wma_update_bss_peer_phy_mode(struct wlan_channel *des_chan,
-			     struct wlan_objmgr_vdev *vdev)
-{
-	struct wlan_objmgr_peer *bss_peer;
-	enum wlan_phymode old_peer_phymode, new_phymode;
-	tSirNwType nw_type;
-	struct vdev_mlme_obj *mlme_obj;
-
-	bss_peer = wlan_objmgr_vdev_try_get_bsspeer(vdev, WLAN_LEGACY_WMA_ID);
-	if (!bss_peer) {
-		wma_err("not able to find bss peer for vdev %d",
-			wlan_vdev_get_id(vdev));
-		return QDF_STATUS_E_INVAL;
-	}
-
-	old_peer_phymode = wlan_peer_get_phymode(bss_peer);
-
-	if (WLAN_REG_IS_24GHZ_CH_FREQ(des_chan->ch_freq)) {
-		if (des_chan->ch_phymode == WLAN_PHYMODE_11B ||
-		    old_peer_phymode == WLAN_PHYMODE_11B)
-			nw_type = eSIR_11B_NW_TYPE;
-		else
-			nw_type = eSIR_11G_NW_TYPE;
-	} else {
-		nw_type = eSIR_11A_NW_TYPE;
-	}
-
-	new_phymode = wma_peer_phymode(nw_type, STA_ENTRY_PEER,
-				       IS_WLAN_PHYMODE_HT(old_peer_phymode),
-				       des_chan->ch_width,
-				       IS_WLAN_PHYMODE_VHT(old_peer_phymode),
-				       IS_WLAN_PHYMODE_HE(old_peer_phymode),
-				       wma_is_phymode_eht(old_peer_phymode));
-
-	if (new_phymode == old_peer_phymode) {
-		wma_debug("Ignore update, old %d and new %d phymode are same, vdev_id : %d",
-			  old_peer_phymode, new_phymode,
-			  wlan_vdev_get_id(vdev));
-		wlan_objmgr_peer_release_ref(bss_peer, WLAN_LEGACY_WMA_ID);
-		return QDF_STATUS_SUCCESS;
-	}
-
-	mlme_obj = wlan_vdev_mlme_get_cmpt_obj(vdev);
-	if (!mlme_obj) {
-		wma_err("not able to get mlme_obj");
-		wlan_objmgr_peer_release_ref(bss_peer, WLAN_LEGACY_WMA_ID);
-		return QDF_STATUS_E_INVAL;
-	}
-
-	wlan_peer_obj_lock(bss_peer);
-	wlan_peer_set_phymode(bss_peer, new_phymode);
-	wlan_peer_obj_unlock(bss_peer);
-
-	wlan_objmgr_peer_release_ref(bss_peer, WLAN_LEGACY_WMA_ID);
-
-	mlme_obj->mgmt.generic.phy_mode = wmi_host_to_fw_phymode(new_phymode);
-	des_chan->ch_phymode = new_phymode;
-
-	return QDF_STATUS_SUCCESS;
-}
-
-QDF_STATUS
-cm_send_ies_for_roam_invoke(struct wlan_objmgr_vdev *vdev, uint16_t dot11_mode)
-{
-	tp_wma_handle wma = cds_get_context(QDF_MODULE_ID_WMA);
-	enum QDF_OPMODE op_mode;
-	QDF_STATUS status;
-	uint8_t vdev_id;
-
-	if (!wma)
-		return QDF_STATUS_E_FAILURE;
-
-	vdev_id = wlan_vdev_get_id(vdev);
-	op_mode = wlan_vdev_mlme_get_opmode(vdev);
-
-	status = wma->pe_roam_set_ie_cb(wma->mac_context, vdev_id, dot11_mode,
-					op_mode);
-	return status;
-}

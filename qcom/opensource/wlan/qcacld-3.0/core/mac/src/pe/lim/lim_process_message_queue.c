@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2011-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * Copyright (c) 2021-2023 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -82,9 +82,6 @@ static void lim_process_sae_msg_sta(struct mac_context *mac,
 				    struct pe_session *session,
 				    struct sir_sae_msg *sae_msg)
 {
-	struct wlan_crypto_pmksa *pmksa;
-	uint8_t *rsn_ie_buf;
-
 	switch (session->limMlmState) {
 	case eLIM_MLM_WT_SAE_AUTH_STATE:
 		/* SAE authentication is completed.
@@ -95,45 +92,15 @@ static void lim_process_sae_msg_sta(struct mac_context *mac,
 							eLIM_AUTH_SAE_TIMER);
 		lim_sae_auth_cleanup_retry(mac, session->vdev_id);
 		/* success */
-		if (sae_msg->sae_status == STATUS_SUCCESS) {
-			uint8_t zero_pmkid[PMKID_LEN] = {0};
-
-			if (!qdf_mem_cmp(sae_msg->pmkid, zero_pmkid,
-					 PMKID_LEN)) {
-				pe_debug("pmkid not received in ext auth");
-				goto restore_auth_state;
-			}
-
-			pmksa = qdf_mem_malloc(sizeof(*pmksa));
-			if (!pmksa)
-				goto restore_auth_state;
-
-			rsn_ie_buf = qdf_mem_malloc(WLAN_MAX_IE_LEN + 2);
-			if (!rsn_ie_buf) {
-				qdf_mem_free(pmksa);
-				goto restore_auth_state;
-			}
-
-			qdf_mem_copy(pmksa->pmkid, sae_msg->pmkid, PMKID_LEN);
-			qdf_mem_copy(pmksa->bssid.bytes, sae_msg->peer_mac_addr,
-				     QDF_MAC_ADDR_SIZE);
-
-			qdf_mem_zero(session->lim_join_req->rsnIE.rsnIEdata,
-				     WLAN_MAX_IE_LEN + 2);
-			lim_update_connect_rsn_ie(session, rsn_ie_buf, pmksa);
-
-			qdf_mem_free(pmksa);
-			qdf_mem_free(rsn_ie_buf);
-restore_auth_state:
+		if (sae_msg->sae_status == IEEE80211_STATUS_SUCCESS)
 			lim_restore_from_auth_state(mac,
 						    eSIR_SME_SUCCESS,
 						    STATUS_SUCCESS,
 						    session);
-		} else {
+		else
 			lim_restore_from_auth_state(mac, sae_msg->result_code,
 						    sae_msg->sae_status,
 						    session);
-		}
 		break;
 	default:
 		/* SAE msg is received in unexpected state */
@@ -174,7 +141,7 @@ static void lim_process_sae_msg_ap(struct mac_context *mac,
 
 	assoc_req = &sta_pre_auth_ctx->assoc_req;
 
-	if (sae_msg->sae_status != STATUS_SUCCESS) {
+	if (sae_msg->sae_status != IEEE80211_STATUS_SUCCESS) {
 		pe_debug("SAE authentication failed for "
 			 QDF_MAC_ADDR_FMT " status: %u",
 			 QDF_MAC_ADDR_REF(sae_msg->peer_mac_addr),
@@ -444,6 +411,7 @@ static void lim_process_set_default_scan_ie_request(struct mac_context *mac_ctx,
 	uint16_t local_ie_len;
 	struct scheduler_msg msg_q = {0};
 	QDF_STATUS ret_code;
+	struct pe_session *pe_session;
 
 	if (!msg_buf) {
 		pe_err("msg_buf is NULL");
@@ -457,9 +425,11 @@ static void lim_process_set_default_scan_ie_request(struct mac_context *mac_ctx,
 	if (!local_ie_buf)
 		return;
 
+	pe_session = pe_find_session_by_vdev_id(mac_ctx,
+						set_ie_params->vdev_id);
 	if (lim_update_ext_cap_ie(mac_ctx,
 			(uint8_t *)set_ie_params->ie_data,
-			local_ie_buf, &local_ie_len, set_ie_params->vdev_id)) {
+			local_ie_buf, &local_ie_len, pe_session)) {
 		pe_err("Update ext cap IEs fails");
 		goto scan_ie_send_fail;
 	}
@@ -488,6 +458,65 @@ scan_ie_send_fail:
 }
 
 /**
+ * lim_process_hw_mode_trans_ind() - Process set HW mode transition indication
+ * @mac: Global MAC pointer
+ * @body: Set HW mode response in cm_hw_mode_trans_ind format
+ *
+ * Process the set HW mode transition indication and post the message
+ * to SME to invoke the HDD callback
+ * command list
+ *
+ * Return: None
+ */
+static void lim_process_hw_mode_trans_ind(struct mac_context *mac, void *body)
+{
+	struct cm_hw_mode_trans_ind *ind, *param;
+	uint32_t len, i;
+	struct scheduler_msg msg = {0};
+
+	ind = (struct cm_hw_mode_trans_ind *)body;
+	if (!ind) {
+		pe_err("Set HW mode trans ind param is NULL");
+		return;
+	}
+
+	len = sizeof(*param);
+
+	param = qdf_mem_malloc(len);
+	if (!param)
+		return;
+
+	param->old_hw_mode_index = ind->old_hw_mode_index;
+	param->new_hw_mode_index = ind->new_hw_mode_index;
+	param->num_vdev_mac_entries = ind->num_vdev_mac_entries;
+
+	for (i = 0; i < ind->num_vdev_mac_entries; i++) {
+		param->vdev_mac_map[i].vdev_id =
+			ind->vdev_mac_map[i].vdev_id;
+		param->vdev_mac_map[i].mac_id =
+			ind->vdev_mac_map[i].mac_id;
+	}
+
+	param->num_freq_map = ind->num_freq_map;
+	for (i = 0; i < param->num_freq_map; i++) {
+		param->mac_freq_map[i].mac_id =
+			ind->mac_freq_map[i].mac_id;
+		param->mac_freq_map[i].start_freq =
+			ind->mac_freq_map[i].start_freq;
+		param->mac_freq_map[i].end_freq =
+			ind->mac_freq_map[i].end_freq;
+	}
+	/* TODO: Update this HW mode info in any UMAC params, if needed */
+
+	msg.type = eWNI_SME_HW_MODE_TRANS_IND;
+	msg.bodyptr = param;
+	msg.bodyval = 0;
+	pe_err("Send eWNI_SME_HW_MODE_TRANS_IND to SME");
+	lim_sys_process_mmh_msg_api(mac, &msg);
+	return;
+}
+
+/**
  * def_msg_decision() - Should a message be deferred?
  * @mac_ctx: The global MAC context
  * @lim_msg: The message to check for potential deferral
@@ -508,7 +537,7 @@ static bool def_msg_decision(struct mac_context *mac_ctx,
 	if (mac_ctx->lim.gLimSmeState == eLIM_SME_OFFLINE_STATE) {
 		/* Defer processing this message */
 		if (lim_defer_msg(mac_ctx, lim_msg) != TX_SUCCESS) {
-			pe_err_rl("Unable to Defer Msg in offline state");
+			pe_err_rl("Unable to Defer Msg");
 			lim_log_session_states(mac_ctx);
 			lim_handle_defer_msg_error(mac_ctx, lim_msg);
 		}
@@ -572,7 +601,8 @@ static bool def_msg_decision(struct mac_context *mac_ctx,
 				 lim_msg_str(lim_msg->type));
 			/* Defer processing this message */
 			if (lim_defer_msg(mac_ctx, lim_msg) != TX_SUCCESS) {
-				pe_err_rl("Unable to Defer Msg");
+				QDF_TRACE(QDF_MODULE_ID_PE, LOGE,
+					  FL("Unable to Defer Msg"));
 				lim_log_session_states(mac_ctx);
 				lim_handle_defer_msg_error(mac_ctx, lim_msg);
 			}
@@ -861,7 +891,8 @@ static QDF_STATUS lim_allocate_and_get_bcn(
 	if (!pkt_l)
 		return QDF_STATUS_E_FAILURE;
 
-	status = wma_ds_peek_rx_packet_info(pkt_l, (void *)&rx_pkt_info_l);
+	status = wma_ds_peek_rx_packet_info(
+		pkt_l, (void *)&rx_pkt_info_l, false);
 	if (!QDF_IS_STATUS_SUCCESS(status)) {
 		pe_err("Failed to get Rx Pkt meta");
 		goto free;
@@ -1025,12 +1056,14 @@ static void lim_handle_unknown_a2_index_frames(struct mac_context *mac_ctx,
 	mac_hdr = WMA_GET_RX_MPDUHEADER3A(rx_pkt_buffer);
 
 	if (IEEE80211_IS_MULTICAST(mac_hdr->addr2)) {
-		pe_debug("Ignoring A2 Invalid Packet received for MC/BC: "
-			 QDF_MAC_ADDR_FMT, QDF_MAC_ADDR_REF(mac_hdr->addr2));
+		QDF_TRACE(QDF_MODULE_ID_PE, QDF_TRACE_LEVEL_DEBUG,
+			FL("Ignoring A2 Invalid Packet received for MC/BC:"));
+		lim_print_mac_addr(mac_ctx, mac_hdr->addr2, LOGD);
 		return;
 	}
-	pe_debug("type=0x%x, subtype=0x%x",
-		 mac_hdr->fc.type, mac_hdr->fc.subType);
+	QDF_TRACE(QDF_MODULE_ID_PE, QDF_TRACE_LEVEL_DEBUG,
+			FL("type=0x%x, subtype=0x%x"),
+		mac_hdr->fc.type, mac_hdr->fc.subType);
 	/* Currently only following type and subtype are handled.
 	 * If there are more combinations, then add switch-case
 	 * statements.
@@ -1041,88 +1074,6 @@ static void lim_handle_unknown_a2_index_frames(struct mac_context *mac_ctx,
 		lim_process_action_frame(mac_ctx, rx_pkt_buffer, session_entry);
 #endif
 	return;
-}
-
-static bool
-lim_is_ignore_btm_frame(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
-			tSirMacFrameCtl fc, uint8_t *body, uint16_t frm_len)
-{
-	bool is_sta_roam_disabled_by_p2p, is_mbo_wo_pmf, is_disable_btm;
-	uint8_t action_id, category, token = 0;
-	tpSirMacActionFrameHdr action_hdr;
-	enum wlan_diag_btm_block_reason reason;
-	struct cm_roam_values_copy temp;
-
-	/*
-	 * Drop BTM frame, if BTM roam disabled by userspace via vendor
-	 * command QCA_WLAN_VENDOR_ATTR_CONFIG_BTM_SUPPORT
-	 */
-	wlan_cm_roam_cfg_get_value(psoc, vdev_id, IS_DISABLE_BTM, &temp);
-	is_disable_btm = temp.bool_value;
-	if (is_disable_btm) {
-		pe_debug("Drop BTM frame. vdev:%d BTM roam disabled by user",
-			 vdev_id);
-		return true;
-	}
-
-	/*
-	 * When DUT associated to BTM disabled AP and receives BTM req frame
-	 * from connected AP then instead of forwarding the BTM req frame to
-	 * supplicant, host should drop it
-	 */
-	if (!wlan_cm_get_assoc_btm_cap(psoc, vdev_id)) {
-		pe_debug("Drop BTM frame. vdev:%d BTM not supported by AP",
-			 vdev_id);
-		return true;
-	}
-
-	/*
-	 * Drop BTM frame received on STA interface if concurrent
-	 * P2P connection is active and p2p_disable_roam ini is
-	 * enabled. This will help to avoid scan triggered by
-	 * userspace after processing the BTM frame from AP so the
-	 * audio glitches are not seen in P2P connection.
-	 */
-	is_sta_roam_disabled_by_p2p = cfg_p2p_is_roam_config_disabled(psoc) &&
-		(policy_mgr_mode_specific_connection_count(psoc,
-							   PM_P2P_CLIENT_MODE,
-							   NULL) ||
-		 policy_mgr_mode_specific_connection_count(psoc,
-							   PM_P2P_GO_MODE,
-							   NULL));
-
-	is_mbo_wo_pmf = wlan_cm_is_mbo_ap_without_pmf(psoc, vdev_id);
-	if (!is_sta_roam_disabled_by_p2p && !is_mbo_wo_pmf)
-		return false;
-
-	action_hdr = (tpSirMacActionFrameHdr)body;
-
-	if (frm_len < sizeof(*action_hdr) || !action_hdr ||
-	    fc.type != SIR_MAC_MGMT_FRAME || fc.subType != SIR_MAC_MGMT_ACTION)
-		return false;
-
-	action_id = action_hdr->actionID;
-	category = action_hdr->category;
-	if (category == ACTION_CATEGORY_WNM &&
-	    (action_id == WNM_BSS_TM_QUERY ||
-	     action_id == WNM_BSS_TM_REQUEST ||
-	     action_id == WNM_BSS_TM_RESPONSE)) {
-		if (frm_len >= sizeof(*action_hdr) + 1)
-			token = *(body + sizeof(*action_hdr));
-		if (is_mbo_wo_pmf) {
-			pe_debug("Drop the BTM frame as it's received from MBO AP without PMF, vdev %d",
-				 vdev_id);
-			reason = WLAN_DIAG_BTM_BLOCK_MBO_WO_PMF;
-		} else {
-			pe_debug("Drop the BTM frame as p2p session is active, vdev %d",
-				 vdev_id);
-			reason = WLAN_DIAG_BTM_BLOCK_UNSUPPORTED_P2P_CONC;
-		}
-		wlan_cm_roam_btm_block_event(vdev_id, token, reason);
-		return true;
-	}
-
-	return false;
 }
 
 /**
@@ -1151,13 +1102,15 @@ lim_check_mgmt_registered_frames(struct mac_context *mac_ctx, uint8_t *buff_desc
 	uint16_t frm_len;
 	uint8_t type, sub_type;
 	bool match = false;
-	uint8_t vdev_id = WLAN_INVALID_VDEV_ID;
+	tpSirMacActionFrameHdr action_hdr;
+	uint8_t actionID, category;
 	QDF_STATUS qdf_status;
 
 	hdr = WMA_GET_RX_MAC_HEADER(buff_desc);
 	fc = hdr->fc;
 	frm_type = (fc.type << 2) | (fc.subType << 4);
 	body = WMA_GET_RX_MPDU_DATA(buff_desc);
+	action_hdr = (tpSirMacActionFrameHdr)body;
 	frm_len = WMA_GET_RX_PAYLOAD_LEN(buff_desc);
 
 	qdf_mutex_acquire(&mac_ctx->lim.lim_frame_register_lock);
@@ -1171,7 +1124,9 @@ lim_check_mgmt_registered_frames(struct mac_context *mac_ctx, uint8_t *buff_desc
 		if ((type == SIR_MAC_MGMT_FRAME)
 		    && (fc.type == SIR_MAC_MGMT_FRAME)
 		    && (sub_type == SIR_MAC_MGMT_RESERVED15)) {
-			pe_debug("rcvd frm match for SIR_MAC_MGMT_RESERVED15");
+			QDF_TRACE(QDF_MODULE_ID_PE, QDF_TRACE_LEVEL_DEBUG,
+				FL
+				("rcvd frm match for SIR_MAC_MGMT_RESERVED15"));
 			match = true;
 			break;
 		}
@@ -1202,26 +1157,39 @@ lim_check_mgmt_registered_frames(struct mac_context *mac_ctx, uint8_t *buff_desc
 	if (match) {
 		pe_debug("rcvd frame match with registered frame params");
 
-		if (session_entry && LIM_IS_STA_ROLE(session_entry) &&
-		    lim_is_ignore_btm_frame(mac_ctx->psoc,
-					    session_entry->vdev_id, fc, body,
-					    frm_len))
-			return match;
-
 		/*
-		 * Some frames like GAS_INITIAL_REQ are registered with
-		 * SME_SESSION_ID_ANY, and received without session.
+		 * Drop BTM frame received on STA interface if concurrent
+		 * P2P connection is active and p2p_disable_roam ini is
+		 * enabled. This will help to avoid scan triggered by
+		 * userspace after processing the BTM frame from AP so the
+		 * audio glitches are not seen in P2P connection.
 		 */
-		vdev_id = mgmt_frame->sessionId;
-		if (session_entry)
-			vdev_id = session_entry->vdev_id;
-
+		if (cfg_p2p_is_roam_config_disabled(mac_ctx->psoc) &&
+		    session_entry && LIM_IS_STA_ROLE(session_entry) &&
+		    (policy_mgr_mode_specific_connection_count(mac_ctx->psoc,
+						PM_P2P_CLIENT_MODE, NULL) ||
+		     policy_mgr_mode_specific_connection_count(mac_ctx->psoc,
+						PM_P2P_GO_MODE, NULL))) {
+			if (frm_len >= sizeof(*action_hdr) && action_hdr &&
+			    fc.type == SIR_MAC_MGMT_FRAME &&
+			    fc.subType == SIR_MAC_MGMT_ACTION) {
+				actionID = action_hdr->actionID;
+				category = action_hdr->category;
+				if (category == ACTION_CATEGORY_WNM &&
+				    (actionID == WNM_BSS_TM_QUERY ||
+				     actionID == WNM_BSS_TM_REQUEST ||
+				     actionID == WNM_BSS_TM_RESPONSE)) {
+					pe_debug("p2p session active drop BTM frame");
+					return match;
+				}
+			}
+		}
 		/* Indicate this to SME */
 		lim_send_sme_mgmt_frame_ind(mac_ctx, hdr->fc.subType,
 			(uint8_t *) hdr,
 			WMA_GET_RX_PAYLOAD_LEN(buff_desc) +
-			sizeof(tSirMacMgmtHdr), vdev_id,
-			WMA_GET_RX_FREQ(buff_desc),
+			sizeof(tSirMacMgmtHdr), mgmt_frame->sessionId,
+			WMA_GET_RX_FREQ(buff_desc), session_entry,
 			WMA_GET_RX_RSSI_NORMALIZED(buff_desc),
 			RXMGMT_FLAG_NONE);
 
@@ -1340,18 +1308,19 @@ lim_handle80211_frames(struct mac_context *mac, struct scheduler_msg *limMsg,
 	QDF_TRACE_HEX_DUMP(QDF_MODULE_ID_PE, QDF_TRACE_LEVEL_ERROR, pHdr,
 			   WMA_GET_RX_MPDU_HEADER_LEN(pRxPacketInfo));
 #endif
-	if (fc.type == SIR_MAC_MGMT_FRAME) {
-		if ((mac->mlme_cfg->gen.debug_packet_log &
-		    DEBUG_PKTLOG_TYPE_MGMT) &&
+	if (mac->mlme_cfg->gen.debug_packet_log & 0x1) {
+		if ((fc.type == SIR_MAC_MGMT_FRAME) &&
 		    (fc.subType != SIR_MAC_MGMT_PROBE_REQ) &&
 		    (fc.subType != SIR_MAC_MGMT_PROBE_RSP) &&
-		    (fc.subType != SIR_MAC_MGMT_BEACON) &&
-		    (fc.subType != SIR_MAC_MGMT_ACTION))
-			mgmt_txrx_frame_hex_dump((uint8_t *)pHdr,
-					 WMA_GET_RX_MPDU_LEN(pRxPacketInfo),
-					 false);
+		    (fc.subType != SIR_MAC_MGMT_BEACON)) {
+			pe_debug("RX MGMT - Type %hu, SubType %hu, seq num[%d]",
+				   fc.type,
+				   fc.subType,
+				   ((pHdr->seqControl.seqNumHi <<
+				   HIGH_SEQ_NUM_OFFSET) |
+				   pHdr->seqControl.seqNumLo));
+		}
 	}
-
 #ifdef FEATURE_WLAN_EXTSCAN
 	if (WMA_IS_EXTSCAN_SCAN_SRC(pRxPacketInfo) ||
 		WMA_IS_EPNO_SCAN_SRC(pRxPacketInfo)) {
@@ -1373,10 +1342,10 @@ lim_handle80211_frames(struct mac_context *mac, struct scheduler_msg *limMsg,
 						 &sessionId);
 	if (!pe_session) {
 		if (fc.subType == SIR_MAC_MGMT_AUTH) {
-			pe_debug("ProtVersion %d, Type %d, Subtype %d rateIndex=%d bssid=" QDF_MAC_ADDR_FMT,
-				 fc.protVer, fc.type, fc.subType,
-				 WMA_GET_RX_MAC_RATE_IDX(pRxPacketInfo),
-				 QDF_MAC_ADDR_REF(pHdr->bssId));
+			pe_debug("ProtVersion %d, Type %d, Subtype %d rateIndex=%d",
+				fc.protVer, fc.type, fc.subType,
+				WMA_GET_RX_MAC_RATE_IDX(pRxPacketInfo));
+			lim_print_mac_addr(mac, pHdr->bssId, LOGD);
 			if (lim_process_auth_frame_no_session
 				    (mac, pRxPacketInfo,
 				    limMsg->bodyptr) == QDF_STATUS_SUCCESS) {
@@ -1392,8 +1361,8 @@ lim_handle80211_frames(struct mac_context *mac, struct scheduler_msg *limMsg,
 			pe_session = pe_find_session_by_peer_sta(mac,
 						pHdr->sa, &sessionId);
 			if (!pe_session) {
-				pe_debug("session does not exist for bssId: "QDF_MAC_ADDR_FMT,
-					 QDF_MAC_ADDR_REF(pHdr->sa));
+				pe_debug("session does not exist for bssId");
+				lim_print_mac_addr(mac, pHdr->sa, LOGD);
 				goto end;
 			} else {
 				pe_debug("SessionId:%d exists for given Bssid",
@@ -1409,16 +1378,27 @@ lim_handle80211_frames(struct mac_context *mac, struct scheduler_msg *limMsg,
 	}
 
 	/* Check if frame is registered by HDD */
-	if (lim_check_mgmt_registered_frames(mac, pRxPacketInfo, pe_session))
+	if (lim_check_mgmt_registered_frames(mac, pRxPacketInfo, pe_session)) {
+		pe_debug("Received frame is passed to SME");
 		goto end;
+	}
 
 	if (fc.protVer != SIR_MAC_PROTOCOL_VERSION) {   /* Received Frame with non-zero Protocol Version */
 		pe_err("Unexpected frame with protVersion %d received",
 			fc.protVer);
 		lim_pkt_free(mac, TXRX_FRM_802_11_MGMT, pRxPacketInfo,
 			     (void *)limMsg->bodyptr);
+#ifdef WLAN_DEBUG
+		mac->lim.numProtErr++;
+#endif
 		goto end;
 	}
+
+/* Chance of crashing : to be done BT-AMP ........happens when broadcast probe req is received */
+
+#ifdef WLAN_DEBUG
+	mac->lim.numMAC[fc.type][fc.subType]++;
+#endif
 
 	switch (fc.type) {
 	case SIR_MAC_MGMT_FRAME:
@@ -1442,7 +1422,7 @@ lim_handle80211_frames(struct mac_context *mac, struct scheduler_msg *limMsg,
 
 		case SIR_MAC_MGMT_ASSOC_RSP:
 			lim_process_assoc_rsp_frame(mac, pRxPacketInfo,
-						    WMA_GET_RX_PAYLOAD_LEN(pRxPacketInfo),
+						    ASSOC_FRAME_LEN,
 						    LIM_ASSOC,
 						    pe_session);
 			break;
@@ -1464,7 +1444,7 @@ lim_handle80211_frames(struct mac_context *mac, struct scheduler_msg *limMsg,
 
 		case SIR_MAC_MGMT_REASSOC_RSP:
 			lim_process_assoc_rsp_frame(mac, pRxPacketInfo,
-						    WMA_GET_RX_PAYLOAD_LEN(pRxPacketInfo),
+						    ASSOC_FRAME_LEN,
 						    LIM_REASSOC,
 						    pe_session);
 			break;
@@ -1506,19 +1486,6 @@ lim_handle80211_frames(struct mac_context *mac, struct scheduler_msg *limMsg,
 				lim_process_action_frame_no_session(mac,
 								    pRxPacketInfo);
 			else {
-				if (mac->mlme_cfg->gen.debug_packet_log &
-				    DEBUG_PKTLOG_TYPE_ACTION) {
-					pe_debug("RX MGMT - Type %hu, SubType %hu, seq num[%d]",
-						 fc.type, fc.subType,
-						 ((pHdr->seqControl.seqNumHi << HIGH_SEQ_NUM_OFFSET) |
-						 pHdr->seqControl.seqNumLo));
-					QDF_TRACE_HEX_DUMP(QDF_MODULE_ID_PE,
-							   QDF_TRACE_LEVEL_DEBUG,
-							   pHdr,
-							   WMA_GET_RX_PAYLOAD_LEN(pRxPacketInfo)
-							   + SIR_MAC_HDR_LEN_3A);
-				}
-
 				if (WMA_GET_RX_UNKNOWN_UCAST
 					    (pRxPacketInfo))
 					lim_handle_unknown_a2_index_frames
@@ -1555,47 +1522,6 @@ end:
 		     (void *)limMsg->bodyptr);
 	return;
 } /*** end lim_handle80211_frames() ***/
-
-QDF_STATUS lim_handle_frame_genby_mbssid(uint8_t *frame, uint32_t frame_len,
-					 uint8_t frm_subtype, char *bssid)
-{
-	struct mac_context *mac_ctx;
-	struct pe_session *session;
-	uint8_t sessionid;
-	t_packetmeta meta_data = {0};
-
-	mac_ctx = cds_get_context(QDF_MODULE_ID_PE);
-	if (!mac_ctx) {
-		pe_err("mac ctx is null");
-		return QDF_STATUS_E_INVAL;
-	}
-
-	session = pe_find_session_by_bssid(mac_ctx, bssid, &sessionid);
-	if (!session)
-		return QDF_STATUS_E_INVAL;
-
-	meta_data.mpdu_hdr_ptr = frame;
-	meta_data.mpdu_len = frame_len;
-	meta_data.mpdu_data_ptr = frame + sizeof(struct wlan_frame_hdr);
-	meta_data.mpdu_data_len = frame_len - sizeof(struct wlan_frame_hdr);
-
-	if (frm_subtype == MGMT_SUBTYPE_BEACON) {
-		pe_debug("Gen beacon frame for critical update feature");
-		if (session->limSmeState == eLIM_SME_LINK_EST_STATE ||
-		    session->limSmeState == eLIM_SME_NORMAL_STATE)
-			sch_beacon_process(mac_ctx, (uint8_t *)&meta_data,
-					   session);
-		else
-			lim_process_beacon_frame(mac_ctx, (uint8_t *)&meta_data,
-						 session);
-	} else if (frm_subtype == MGMT_SUBTYPE_PROBE_RESP) {
-		pe_debug("Gen Probe rsp frame for critical update feature");
-		lim_process_probe_rsp_frame(mac_ctx, (uint8_t *)&meta_data,
-						      session);
-	}
-
-	return QDF_STATUS_SUCCESS;
-}
 
 void lim_process_abort_scan_ind(struct mac_context *mac_ctx,
 	uint8_t vdev_id, uint32_t scan_id, uint32_t scan_requestor_id)
@@ -1690,6 +1616,9 @@ static void lim_process_messages(struct mac_context *mac_ctx,
 		return;
 	}
 
+#ifdef WLAN_DEBUG
+	mac_ctx->lim.numTot++;
+#endif
 	/*
 	 * MTRACE logs not captured for events received from SME
 	 * SME enums (eWNI_SME_START_REQ) starts with 0x16xx.
@@ -1718,9 +1647,17 @@ static void lim_process_messages(struct mac_context *mac_ctx,
 	case SIR_LIM_UPDATE_BEACON:
 		lim_update_beacon(mac_ctx);
 		break;
+#ifdef ANI_SIR_IBSS_PEER_CACHING
+	case WMA_IBSS_STA_ADD:
+		lim_ibss_sta_add(mac_ctx, msg->bodyptr);
+		break;
+#endif
 	case SIR_BB_XPORT_MGMT_MSG:
-		/* These messages are from Peer MAC entity.
-		 * The original msg which we were deferring have the
+		/* These messages are from Peer MAC entity. */
+#ifdef WLAN_DEBUG
+		mac_ctx->lim.numBbt++;
+#endif
+		/* The original msg which we were deferring have the
 		 * bodyPointer point to 'BD' instead of 'cds pkt'. If we
 		 * don't make a copy of msg, then overwrite the
 		 * msg->bodyPointer and next time when we try to
@@ -1737,9 +1674,8 @@ static void lim_process_messages(struct mac_context *mac_ctx,
 		body_ptr = (cds_pkt_t *) new_msg.bodyptr;
 		cds_pkt_get_packet_length(body_ptr, &pkt_len);
 
-		qdf_status =
-			wma_ds_peek_rx_packet_info(body_ptr,
-						   (void **) &new_msg.bodyptr);
+		qdf_status = wma_ds_peek_rx_packet_info(body_ptr,
+			(void **) &new_msg.bodyptr, false);
 
 		if (!QDF_IS_STATUS_SUCCESS(qdf_status)) {
 			lim_decrement_pending_mgmt_count(mac_ctx);
@@ -1756,16 +1692,18 @@ static void lim_process_messages(struct mac_context *mac_ctx,
 		lim_handle80211_frames(mac_ctx, &new_msg, &defer_msg);
 
 		if (defer_msg == true) {
-			pe_debug("Defer Msg type=%x", msg->type);
+			QDF_TRACE(QDF_MODULE_ID_PE, LOGD,
+					FL("Defer Msg type=%x"), msg->type);
 			if (lim_defer_msg(mac_ctx, msg) != TX_SUCCESS) {
-				pe_err("Unable to Defer Msg %x", msg->type);
+				QDF_TRACE(QDF_MODULE_ID_PE, LOGE,
+						FL("Unable to Defer Msg"));
 				lim_log_session_states(mac_ctx);
 				lim_decrement_pending_mgmt_count(mac_ctx);
 				cds_pkt_return_packet(body_ptr);
 			}
 		} else {
 			/* PE is not deferring this 802.11 frame so we need to
-			 * call cds_pkt_return. Assumption here is when Rx mgmt
+			 * call cds_pkt_return. Asumption here is when Rx mgmt
 			 * frame processing is done, cds packet could be
 			 * freed here.
 			 */
@@ -1811,7 +1749,6 @@ static void lim_process_messages(struct mac_context *mac_ctx,
 	case eWNI_SME_CHNG_MCC_BEACON_INTERVAL:
 	case eWNI_SME_NEIGHBOR_REPORT_REQ_IND:
 	case eWNI_SME_BEACON_REPORT_RESP_XMIT_IND:
-	case eWNI_SME_CHAN_LOAD_REPORT_RESP_XMIT_IND:
 #if defined FEATURE_WLAN_ESE
 	case eWNI_SME_ESE_ADJACENT_AP_REPORT:
 #endif
@@ -1827,7 +1764,6 @@ static void lim_process_messages(struct mac_context *mac_ctx,
 	case WNI_SME_UPDATE_MU_EDCA_PARAMS:
 	case eWNI_SME_UPDATE_SESSION_EDCA_TXQ_PARAMS:
 	case WNI_SME_CFG_ACTION_FRM_HE_TB_PPDU:
-	case eWNI_SME_VDEV_PAUSE_IND:
 		/* These messages are from HDD.No need to respond to HDD */
 		lim_process_normal_hdd_msg(mac_ctx, msg, false);
 		break;
@@ -1909,9 +1845,9 @@ static void lim_process_messages(struct mac_context *mac_ctx,
 	case SIR_LIM_REASSOC_FAIL_TIMEOUT:
 	case SIR_LIM_FT_PREAUTH_RSP_TIMEOUT:
 	case SIR_LIM_DISASSOC_ACK_TIMEOUT:
+	case SIR_LIM_DEAUTH_ACK_TIMEOUT:
 	case SIR_LIM_AUTH_RETRY_TIMEOUT:
 	case SIR_LIM_AUTH_SAE_TIMEOUT:
-	case SIR_LIM_RRM_STA_STATS_RSP_TIMEOUT:
 		/* These timeout messages are handled by MLM sub module */
 		lim_process_mlm_req_messages(mac_ctx, msg);
 		break;
@@ -1930,6 +1866,9 @@ static void lim_process_messages(struct mac_context *mac_ctx,
 			lim_handle_heart_beat_timeout_for_session(mac_ctx,
 							session_entry);
 		}
+		break;
+	case SIR_LIM_PROBE_HB_FAILURE_TIMEOUT:
+		lim_handle_heart_beat_failure_timeout(mac_ctx);
 		break;
 	case SIR_LIM_CNF_WAIT_TIMEOUT:
 		/* Does not receive CNF or dummy packet */
@@ -1983,6 +1922,9 @@ static void lim_process_messages(struct mac_context *mac_ctx,
 	case WMA_AGGR_QOS_RSP:
 		lim_process_ft_aggr_qos_rsp(mac_ctx, msg);
 		break;
+	case WMA_RX_CHN_STATUS_EVENT:
+		lim_process_rx_channel_status_event(mac_ctx, msg->bodyptr);
+		break;
 	case WMA_DFS_BEACON_TX_SUCCESS_IND:
 		lim_process_beacon_tx_success_ind(mac_ctx, msg->type,
 				(void *)msg->bodyptr);
@@ -2011,7 +1953,7 @@ static void lim_process_messages(struct mac_context *mac_ctx,
 				(uint8_t)msg->bodyval;
 			/*
 			 * if message comes for DFS channel, no need to update:
-			 * 1) We won't have MCC with DFS channels. so no need to
+			 * 1) We wont have MCC with DFS channels. so no need to
 			 *    add Q2Q IE
 			 * 2) We cannot end up in DFS channel SCC by channel
 			 *    switch from non DFS MCC scenario, so no need to
@@ -2021,10 +1963,9 @@ static void lim_process_messages(struct mac_context *mac_ctx,
 			 *    restart, in such a case, beacon params will be
 			 *    reset and thus will not contain Q2Q IE, by default
 			 */
-			if (wlan_reg_get_channel_state_for_pwrmode(
+			if (wlan_reg_get_channel_state_for_freq(
 				mac_ctx->pdev,
-				session_entry->curr_op_freq,
-				REG_CURRENT_PWR_MODE) !=
+				session_entry->curr_op_freq) !=
 				CHANNEL_STATE_DFS) {
 				beacon_params.bss_idx = session_entry->vdev_id;
 				beacon_params.beaconInterval =
@@ -2079,6 +2020,11 @@ static void lim_process_messages(struct mac_context *mac_ctx,
 		qdf_mem_free((void *)msg->bodyptr);
 		msg->bodyptr = NULL;
 		break;
+	case SIR_HAL_PDEV_HW_MODE_TRANS_IND:
+		lim_process_hw_mode_trans_ind(mac_ctx, msg->bodyptr);
+		qdf_mem_free((void *)msg->bodyptr);
+		msg->bodyptr = NULL;
+		break;
 	case SIR_HAL_PDEV_MAC_CFG_RESP:
 		lim_process_dual_mac_cfg_resp(mac_ctx, msg->bodyptr);
 		qdf_mem_free((void *)msg->bodyptr);
@@ -2105,11 +2051,6 @@ static void lim_process_messages(struct mac_context *mac_ctx,
 		break;
 	case eWNI_SME_SET_HE_BSS_COLOR:
 		lim_process_set_he_bss_color(mac_ctx, msg->bodyptr);
-		qdf_mem_free((void *)msg->bodyptr);
-		msg->bodyptr = NULL;
-		break;
-	case eWNI_SME_RECONFIG_OBSS_SCAN_PARAM:
-		lim_reconfig_obss_scan_param(mac_ctx, msg->bodyptr);
 		qdf_mem_free((void *)msg->bodyptr);
 		msg->bodyptr = NULL;
 		break;
@@ -2163,16 +2104,6 @@ static void lim_process_messages(struct mac_context *mac_ctx,
 		break;
 	case CM_ABORT_CONN_TIMER:
 		lim_deactivate_timers_for_vdev(mac_ctx, msg->bodyval);
-		break;
-	case WIFI_POS_PASN_PEER_DELETE_ALL:
-		lim_process_pasn_delete_all_peers(mac_ctx, msg->bodyptr);
-		qdf_mem_free(msg->bodyptr);
-		msg->bodyptr = NULL;
-		break;
-	case eWNI_SME_SAP_CH_WIDTH_UPDATE_REQ:
-		lim_process_sme_req_messages(mac_ctx, msg);
-		qdf_mem_free((void *)msg->bodyptr);
-		msg->bodyptr = NULL;
 		break;
 	default:
 		qdf_mem_free((void *)msg->bodyptr);
@@ -2272,7 +2203,7 @@ static void lim_process_normal_hdd_msg(struct mac_context *mac_ctx,
 		 * 1. If we are in learn mode and we receive any of these
 		 * messages, you have to come out of scan and process the
 		 * message, hence dont defer the message here. In handler,
-		 * these message could be deferred till we actually come out of
+		 * these message could be defered till we actually come out of
 		 * scan mode.
 		 * 2. If radar is detected, you might have to defer all of
 		 * these messages except Stop BSS request/ Switch channel
@@ -2293,6 +2224,9 @@ static void lim_process_normal_hdd_msg(struct mac_context *mac_ctx,
 		 * if radar is detected, Defer processing this message
 		 */
 		if (lim_defer_msg(mac_ctx, msg) != TX_SUCCESS) {
+#ifdef WLAN_DEBUG
+			mac_ctx->lim.numSme++;
+#endif
 			lim_log_session_states(mac_ctx);
 			/* Release body */
 			qdf_mem_free(msg->bodyptr);
@@ -2301,11 +2235,14 @@ static void lim_process_normal_hdd_msg(struct mac_context *mac_ctx,
 	} else {
 		/*
 		 * These messages are from HDD.Since these requests may also be
-		 * generated internally within LIM module, need to distinguish
+		 * generated internally within LIM module, need to distinquish
 		 * and send response to host
 		 */
 		if (rsp_reqd)
 			mac_ctx->lim.gLimRspReqd = true;
+#ifdef WLAN_DEBUG
+		mac_ctx->lim.numSme++;
+#endif
 		if (lim_process_sme_req_messages(mac_ctx, msg)) {
 			/*
 			 * Release body. limProcessSmeReqMessage consumed the
@@ -2387,9 +2324,11 @@ void lim_log_session_states(struct mac_context *mac_ctx)
 
 	for (i = 0; i < mac_ctx->lim.maxBssId; i++) {
 		if (mac_ctx->lim.gpSession[i].valid) {
-			pe_debug("sysRole(%d) Session (%d)",
+			QDF_TRACE(QDF_MODULE_ID_PE, LOGD,
+				FL("sysRole(%d) Session (%d)"),
 				mac_ctx->lim.gLimSystemRole, i);
-			pe_debug("SME: Curr %s,Prev %s,MLM: Curr %s,Prev %s",
+			QDF_TRACE(QDF_MODULE_ID_PE, LOGD,
+				FL("SME: Curr %s,Prev %s,MLM: Curr %s,Prev %s"),
 				lim_sme_state_str(
 				mac_ctx->lim.gpSession[i].limSmeState),
 				lim_sme_state_str(
