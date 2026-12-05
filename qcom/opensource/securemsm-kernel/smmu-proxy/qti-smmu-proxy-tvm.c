@@ -740,7 +740,8 @@ static int proxy_fault_handler(struct iommu_domain *domain, struct device *dev,
 			       unsigned long iova, int flags, void *token)
 {
 	dev_err(dev, "Context fault with IOVA %lx and fault flags %d\n", iova, flags);
-	return -EINVAL;
+
+	return -ENOSYS;
 }
 
 static int cb_probe_handler(struct device *dev)
@@ -771,7 +772,13 @@ static int cb_probe_handler(struct device *dev)
 		return ret;
 	}
 
+	/* Is address bus to Camera HW of 32bits or 36bits */
+#if IS_ENABLED(CONFIG_QCOM_LEGACY_ADDRESS_BUS_SIZE)
+	ret = dma_coerce_mask_and_coherent(dev, DMA_BIT_MASK(32));
+#else
 	ret = dma_coerce_mask_and_coherent(dev, DMA_BIT_MASK(64));
+#endif
+
 	if (ret) {
 		dev_err(dev, "Failed to set DMA-MASK\n");
 		return ret;

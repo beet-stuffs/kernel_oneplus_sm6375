@@ -5,6 +5,7 @@ HDCP_PATH = "hdcp"
 QCEDEV_PATH = "crypto-qti"
 QRNG_PATH = "qrng"
 SMMU_PROXY_PATH = "smmu-proxy"
+QCEDEV_FE_PATH="qcedev_fe"
 
 # This dictionary holds all the securemsm-kernel  modules included by calling register_securemsm_module
 securemsm_modules = {}
@@ -54,6 +55,7 @@ register_securemsm_module(
     default_srcs = [
         "qseecom.c",
         "ice.h",
+        "qseecom_32bit_impl.c"
     ],
     deps = [":qseecom_kernel_headers"],
     #srcs = ["config/sec-kernel_defconfig_qseecom.h"],
@@ -145,7 +147,8 @@ register_securemsm_module(
     path = QCEDEV_PATH,
     default_srcs = [
                 "qcedev.c",
-                "qcedev_smmu.c"],
+                "qcedev_smmu.c",
+                "compat_qcedev.c"],
     deps = [":qcedev_local_headers",
             "%b_qce50_dlkm"],
 )
@@ -170,4 +173,13 @@ register_securemsm_module(
     path = SMMU_PROXY_PATH,
     srcs = ["qti-smmu-proxy-pvm.c", "qti-smmu-proxy-common.c"],
     deps = ["%b_smcinvoke_dlkm", ":smmu_proxy_headers"],
+)
+
+register_securemsm_module(
+    name = "qcedev_fe_dlkm",
+    path = QCEDEV_FE_PATH,
+    srcs = [
+                "qcedev_fe.c",
+                "qcedev_smmu.c"],
+    deps = [":qcedev_fe_local_headers"],
 )

@@ -97,7 +97,7 @@ static int u_handle_alloc(const char *name, const struct file_operations *fops,
 	fd_install(fd, file);
 	*u_handle = fd;
 
-	pr_info("fd %d assigned for %s.\n", fd, name);
+	pr_debug("fd %d assigned for %s.\n", fd, name);
 
 	return 0;
 }
@@ -354,6 +354,11 @@ static void marshal_in_req_cleanup(struct si_arg u[], int notify)
 
 	for (i = 0; u[i].type; i++) {
 		switch (u[i].type) {
+		case SI_AT_IB:
+		case SI_AT_OB:
+			kfree(u[i].b.addr);
+
+			break;
 		case SI_AT_IO:
 
 			object = u[i].o;
@@ -376,8 +381,6 @@ static void marshal_in_req_cleanup(struct si_arg u[], int notify)
 			put_si_object(object);
 
 			break;
-		case SI_AT_IB:
-		case SI_AT_OB:
 		case SI_AT_OO:
 		default:
 
@@ -392,16 +395,27 @@ static int marshal_in_req(struct si_arg u[], union smcinvoke_arg args[], u32 cou
 
 	FOR_ARGS(i, counts, BI) {
 		u[i].type = SI_AT_IB;
-		u[i].flags = SI_ARG_FLAGS_UADDR;
-		u[i].b.uaddr = u64_to_user_ptr(args[i].b.addr);
-		u[i].b.size = args[i].b.size;
+		u[i].b.addr = kzalloc(args[i].b.size, GFP_KERNEL);
+		if (!u[i].b.addr)
+			err = -1;
+		else
+			u[i].b.size = args[i].b.size;
+
+		if (!err) {
+			void __user *u_addr = u64_to_user_ptr(args[i].b.addr);
+
+			if (copy_from_user(u[i].b.addr, u_addr, u[i].b.size))
+				err = -1;
+		}
 	}
 
 	FOR_ARGS(i, counts, BO) {
 		u[i].type = SI_AT_OB;
-		u[i].flags = SI_ARG_FLAGS_UADDR;
-		u[i].b.uaddr = u64_to_user_ptr(args[i].b.addr);
-		u[i].b.size = args[i].b.size;
+		u[i].b.addr = kzalloc(args[i].b.size, GFP_KERNEL);
+		if (!u[i].b.addr)
+			err = -1;
+		else
+			u[i].b.size = args[i].b.size;
 	}
 
 	FOR_ARGS(i, counts, OI) {
@@ -444,12 +458,18 @@ static int marshal_out_req(union smcinvoke_arg args[], struct si_arg u[])
 	int i = 0, err = 0;
 
 	while (u[i].type == SI_AT_IB)
-		i++;
+		kfree(u[i++].b.addr);
 
 	while (u[i].type == SI_AT_OB) {
-		args[i].b.size = u[i].b.size;
+		if (!err) {
+			void __user *u_addr = u64_to_user_ptr(args[i].b.addr);
 
-		i++;
+			args[i].b.size = u[i].b.size;
+			if (copy_to_user(u_addr, u[i].b.addr, u[i].b.size))
+				err = -1;
+		}
+
+		kfree(u[i++].b.addr);
 	}
 
 	while (u[i].type == SI_AT_IO) {
@@ -946,7 +966,7 @@ static int cbo_dispatch(unsigned int context_id,
 
 	/* START a Transaction. */
 
-	pr_info("%s invocation with %d arguments and op %lu (context_id %u).\n",
+	pr_debug("%s invocation with %d arguments and op %lu (context_id %u).\n",
 		si_object_name(object), nargs, cb_txn->op, context_id);
 
 	if (queue_txn(cb_object->si, cb_txn)) {
@@ -977,12 +997,12 @@ static int cbo_dispatch(unsigned int context_id,
 
 	errno = set_txn_state(cb_txn, XST_TIMEDOUT) ? cb_txn->errno : -EINVAL;
 
-	pr_info("%s invocation returned with %d (context_id %u).\n",
+	pr_debug("%s invocation returned with %d (context_id %u).\n",
 		si_object_name(object), errno, context_id);
 
 	if (errno) {
-
-		/* We do not receive any notification; do 'cbo_notify' here. */
+		pr_err("%s invocation returned with %d (context_id %u).\n",
+			si_object_name(object), errno, context_id);
 
 		dequeue_and_put_txn(cb_txn);
 	}
@@ -1067,7 +1087,7 @@ static void mem_object_release(void *private)
 	if (cb_x) {
 
 		/* Note 'cb_x->object' has not been isinialized. Do not use it! */
-		pr_info("dma_buf released i.e. cbo-%s%lld\n", cb_x->si->comm, cb_x->u_handle);
+		pr_debug("dma_buf released i.e. cbo-%s%lld\n", cb_x->si->comm, cb_x->u_handle);
 
 		cbo_release(&cb_x->object);
 	} else
@@ -1100,7 +1120,7 @@ static long process_accept_req(struct server_info *si, struct smcinvoke_accept *
 	if (accept->has_resp) {
 		int i, errno = 0;
 
-		pr_info("%s submit response (context_id %llu)\n", si->comm, accept->txn_id);
+		pr_debug("%s submit response (context_id %llu)\n", si->comm, accept->txn_id);
 
 		/* 'CONTEXT_ID_ANY' context ID?! Ignore. */
 		if (!accept->txn_id)
@@ -1185,7 +1205,7 @@ wait_on_request:
 
 	do {
 		if (wait_for_pending_txn(si, &cb_txn)) {
-			pr_info("%s received a signal.\n", si->comm);
+			pr_debug("%s received a signal.\n", si->comm);
 
 			return -ERESTARTSYS;
 		}
@@ -1203,7 +1223,7 @@ wait_on_request:
 			goto out_failed;
 		}
 
-		pr_info("%s pick request with arguments (%04x) and op %d (context_id %llu)\n",
+		pr_debug("%s pick request with arguments (%04x) and op %d (context_id %llu)\n",
 			si->comm, accept->counts, accept->op, accept->txn_id);
 
 		if (copy_to_user((void __user *)accept->buf_addr,
@@ -1430,7 +1450,7 @@ static long process_invoke_req(struct file *filp, unsigned int cmd, unsigned lon
 		}
 	}
 
-	pr_info("%s object invocation with %d arguments (%04x) and op %d.\n",
+	pr_debug("%s object invocation with %d arguments (%04x) and op %d.\n",
 		si_object_name(object), u_args_nr, u_req.counts, u_req.op);
 
 	/* + INITIATE an invocation. */
@@ -1506,7 +1526,7 @@ static long process_invoke_req(struct file *filp, unsigned int cmd, unsigned lon
 		goto out_failed;
 	}
 
-	pr_info("%s object invocation returned with %d.\n",
+	pr_debug("%s object invocation returned with %d.\n",
 		si_object_name(object), u_req.result);
 
 	ret = 0;
@@ -1545,7 +1565,7 @@ static int qtee_release(struct inode *nodp, struct file *filp)
 
 	/* The matching 'get_si_object' is in 'get_u_handle_from_si_object'. */
 
-	pr_info("%s released.\n", si_object_name(object));
+	pr_debug("%s released.\n", si_object_name(object));
 
 	put_si_object(object);
 
