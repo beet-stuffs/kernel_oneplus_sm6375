@@ -1,31 +1,62 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Copyright (c) 2020-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2023 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2020-2021,, The Linux Foundation. All rights reserved.
  */
 
 #include "msm_vidc_power_iris2.h"
 #include "msm_vidc_inst.h"
-#include "msm_vidc_driver.h"
 #include "msm_vidc_core.h"
+#include "msm_vidc_driver.h"
 #include "msm_vidc_debug.h"
+#include "msm_vidc_dt.h"
 
 u64 msm_vidc_calc_freq_iris2(struct msm_vidc_inst *inst, u32 data_size)
 {
 	u64 freq = 0;
-	struct msm_vidc_core *core;
+	struct msm_vidc_core* core;
 	u64 vsp_cycles = 0, vpp_cycles = 0, fw_cycles = 0;
 	u64 fw_vpp_cycles = 0, bitrate = 0;
 	u32 vpp_cycles_per_mb;
 	u32 mbs_per_second;
 	u32 operating_rate, vsp_factor_num = 1, vsp_factor_den = 1;
 	u32 base_cycles = 0;
-	u32 fps, mbpf;
+	u32 fps;
+	u32 prio_val;
+	u32 buf_timetamps_fps, mbpf;
+
+	if (!inst || !inst->core || !inst->capabilities) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return freq;
+	}
 
 	core = inst->core;
+	if (!core->dt) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return freq;
+	}
+
+	if (!is_realtime_session(inst)) {
+		prio_val = inst->capabilities->cap[PRIORITY].value;
+		if (!prio_val || prio_val > core->dt->allowed_clks_tbl_size)
+			prio_val = core->dt->allowed_clks_tbl_size;
+
+		return core->dt->allowed_clks_tbl[prio_val-1].clock_rate;
+	}
 
 	mbpf = msm_vidc_get_mbs_per_frame(inst);
-	fps = inst->max_rate;
+	fps = msm_vidc_get_fps(inst);
+
+	buf_timetamps_fps = msm_vidc_calc_window_avg_framerate(inst);
+
+	/*
+	 * when buffer detected fps is more than client set value by 10%,
+	 * utilize buffer detected fps to scale clock.
+	 */
+	if (div_u64(fps * 11, 10) < buf_timetamps_fps) {
+		fps = buf_timetamps_fps;
+		inst->priority_level = MSM_VIDC_PRIORITY_LOW;
+	}
+
 	mbs_per_second = mbpf * fps;
 
 	/*
@@ -33,26 +64,26 @@ u64 msm_vidc_calc_freq_iris2(struct msm_vidc_inst *inst, u32 data_size)
 	 * Even though, most part is common now, in future it may change
 	 * between them.
 	 */
-	fw_cycles = fps * inst->capabilities[MB_CYCLES_FW].value;
-	fw_vpp_cycles = fps * inst->capabilities[MB_CYCLES_FW_VPP].value;
+	fw_cycles = fps * inst->capabilities->cap[MB_CYCLES_FW].value;
+	fw_vpp_cycles = fps * inst->capabilities->cap[MB_CYCLES_FW_VPP].value;
 
-	if (is_encode_session(inst)) {
+	if (inst->domain == MSM_VIDC_ENCODER) {
 		vpp_cycles_per_mb = is_low_power_session(inst) ?
-			inst->capabilities[MB_CYCLES_LP].value :
-			inst->capabilities[MB_CYCLES_VPP].value;
+			inst->capabilities->cap[MB_CYCLES_LP].value :
+			inst->capabilities->cap[MB_CYCLES_VPP].value;
 
 		vpp_cycles = mbs_per_second * vpp_cycles_per_mb /
-			inst->capabilities[PIPE].value;
+			inst->capabilities->cap[PIPE].value;
 
 		/* Factor 1.25 for IbP and 1.375 for I1B2b1P GOP structure */
-		if (inst->capabilities[B_FRAME].value > 1)
+		if (inst->capabilities->cap[B_FRAME].value > 1)
 			vpp_cycles += (vpp_cycles / 4) + (vpp_cycles / 8);
-		else if (inst->capabilities[B_FRAME].value)
+		else if (inst->capabilities->cap[B_FRAME].value)
 			vpp_cycles += vpp_cycles / 4;
 		/* 21 / 20 is minimum overhead factor */
 		vpp_cycles += max(div_u64(vpp_cycles, 20), fw_vpp_cycles);
 		/* 1.01 is multi-pipe overhead */
-		if (inst->capabilities[PIPE].value > 1)
+		if (inst->capabilities->cap[PIPE].value > 1)
 			vpp_cycles += div_u64(vpp_cycles, 100);
 		/*
 		 * 1080p@480fps usecase needs exactly 338MHz
@@ -71,20 +102,20 @@ u64 msm_vidc_calc_freq_iris2(struct msm_vidc_inst *inst, u32 data_size)
 
 		/* VSP */
 		/* bitrate is based on fps, scale it using operating rate */
-		operating_rate = inst->capabilities[OPERATING_RATE].value >> 16;
+		operating_rate = inst->capabilities->cap[OPERATING_RATE].value >> 16;
 		if (operating_rate >
-			(inst->capabilities[FRAME_RATE].value >> 16) &&
-			(inst->capabilities[FRAME_RATE].value >> 16)) {
+			(inst->capabilities->cap[FRAME_RATE].value >> 16) &&
+			(inst->capabilities->cap[FRAME_RATE].value >> 16)) {
 			vsp_factor_num = operating_rate;
-			vsp_factor_den = inst->capabilities[FRAME_RATE].value >> 16;
+			vsp_factor_den = inst->capabilities->cap[FRAME_RATE].value >> 16;
 		}
-		vsp_cycles = div_u64(((u64)inst->capabilities[BIT_RATE].value *
+		vsp_cycles = div_u64(((u64)inst->capabilities->cap[BIT_RATE].value *
 					vsp_factor_num), vsp_factor_den);
 
-		base_cycles = inst->capabilities[MB_CYCLES_VSP].value;
+		base_cycles = inst->capabilities->cap[MB_CYCLES_VSP].value;
 		if (inst->codec == MSM_VIDC_VP9) {
 			vsp_cycles = div_u64(vsp_cycles * 170, 100);
-		} else if (inst->capabilities[ENTROPY_MODE].value ==
+		} else if (inst->capabilities->cap[ENTROPY_MODE].value ==
 			V4L2_MPEG_VIDEO_H264_ENTROPY_MODE_CABAC) {
 			vsp_cycles = div_u64(vsp_cycles * 135, 100);
 		} else {
@@ -94,30 +125,30 @@ u64 msm_vidc_calc_freq_iris2(struct msm_vidc_inst *inst, u32 data_size)
 		/* VSP FW Overhead 1.05 */
 		vsp_cycles = div_u64(vsp_cycles * 21, 20);
 
-		if (inst->capabilities[STAGE].value == MSM_VIDC_STAGE_1)
+		if (inst->capabilities->cap[STAGE].value == MSM_VIDC_STAGE_1)
 			vsp_cycles = vsp_cycles * 3;
 
 		vsp_cycles += mbs_per_second * base_cycles;
 
-	} else if (is_decode_session(inst)) {
+	} else if (inst->domain == MSM_VIDC_DECODER) {
 		/* VPP */
-		vpp_cycles = mbs_per_second * inst->capabilities[MB_CYCLES_VPP].value /
-			inst->capabilities[PIPE].value;
+		vpp_cycles = mbs_per_second * inst->capabilities->cap[MB_CYCLES_VPP].value /
+			inst->capabilities->cap[PIPE].value;
 		/* 21 / 20 is minimum overhead factor */
 		vpp_cycles += max(vpp_cycles / 20, fw_vpp_cycles);
 		/* 1.059 is multi-pipe overhead */
-		if (inst->capabilities[PIPE].value > 1)
+		if (inst->capabilities->cap[PIPE].value > 1)
 			vpp_cycles += div_u64(vpp_cycles * 59, 1000);
 
 		/* VSP */
 		base_cycles = inst->has_bframe ?
-				80 : inst->capabilities[MB_CYCLES_VSP].value;
+				80 : inst->capabilities->cap[MB_CYCLES_VSP].value;
 		bitrate = fps * data_size * 8;
 		vsp_cycles = bitrate;
 
 		if (inst->codec == MSM_VIDC_VP9) {
 			vsp_cycles = div_u64(vsp_cycles * 170, 100);
-		} else if (inst->capabilities[ENTROPY_MODE].value ==
+		} else if (inst->capabilities->cap[ENTROPY_MODE].value ==
 			V4L2_MPEG_VIDEO_H264_ENTROPY_MODE_CABAC) {
 			vsp_cycles = div_u64(vsp_cycles * 135, 100);
 		} else {
@@ -127,7 +158,7 @@ u64 msm_vidc_calc_freq_iris2(struct msm_vidc_inst *inst, u32 data_size)
 		/* VSP FW overhead 1.05 */
 		vsp_cycles = div_u64(vsp_cycles * 21, 20);
 
-		if (inst->capabilities[STAGE].value == MSM_VIDC_STAGE_1)
+		if (inst->capabilities->cap[STAGE].value == MSM_VIDC_STAGE_1)
 			vsp_cycles = vsp_cycles * 3;
 
 		vsp_cycles += mbs_per_second * base_cycles;
@@ -137,9 +168,9 @@ u64 msm_vidc_calc_freq_iris2(struct msm_vidc_inst *inst, u32 data_size)
 			vsp_cycles += div_u64(vpp_cycles * 25, 100);
 
 		if (inst->codec == MSM_VIDC_VP9 &&
-				inst->capabilities[STAGE].value ==
+				inst->capabilities->cap[STAGE].value ==
 					MSM_VIDC_STAGE_2 &&
-				inst->capabilities[PIPE].value == 4 &&
+				inst->capabilities->cap[PIPE].value == 4 &&
 				bitrate > 90000000)
 			vsp_cycles = msm_vidc_max_freq(inst);
 	} else {
@@ -564,9 +595,9 @@ static u64 __calculate_encoder(struct vidc_bus_vote_data *d)
 	}
 
 	if (llc_ref_chroma_cache_enabled) {
-		total_ref_read_crcb = ddr.ref_read_crcb;
-		ddr.ref_read_crcb = fp_div(ddr.ref_read_crcb,
-					   ref_cbcr_read_bw_factor);
+	total_ref_read_crcb = ddr.ref_read_crcb;
+	ddr.ref_read_crcb = fp_div(ddr.ref_read_crcb,
+			ref_cbcr_read_bw_factor);
 		llc.ref_read_crcb = total_ref_read_crcb - ddr.ref_read_crcb;
 	}
 
@@ -674,7 +705,7 @@ static u64 __calculate_encoder(struct vidc_bus_vote_data *d)
 	return ret;
 }
 
-static u64 __calculate(struct msm_vidc_inst *inst, struct vidc_bus_vote_data *d)
+static u64 __calculate(struct msm_vidc_inst* inst, struct vidc_bus_vote_data *d)
 {
 	u64 value = 0;
 

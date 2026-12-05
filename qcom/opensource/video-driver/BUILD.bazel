@@ -14,43 +14,27 @@ ddk_headers(
 )
 
 ddk_headers(
-    name = "pineapple_headers",
+    name = "blair_headers",
     hdrs = glob([
-      "driver/platform/pineapple/inc/*.h",
+      "driver/platform/blair/inc/*.h",
     ]),
-    includes = ["driver/platform/pineapple/inc"]
+    includes = ["driver/platform/blair/inc"]
 )
 
 ddk_headers(
-    name = "cliffs_headers",
+    name = "pitti_headers",
     hdrs = glob([
-      "driver/platform/cliffs/inc/*.h",
+      "driver/platform/blair/inc/*.h",
     ]),
-    includes = ["driver/platform/cliffs/inc"]
+    includes = ["driver/platform/blair/inc"]
 )
 
 ddk_headers(
-    name = "iris33_headers",
+    name = "ar50lt_headers",
     hdrs = glob([
-      "driver/variant/iris33/inc/*.h",
+      "driver/variant/ar50lt/inc/*.h",
     ]),
-    includes = ["driver/variant/iris33/inc"]
-)
-
-ddk_headers(
-    name = "iris2_headers",
-    hdrs = glob([
-      "driver/variant/iris2/inc/*.h",
-    ]),
-    includes = ["driver/variant/iris2/inc"]
-)
-
-ddk_headers(
-    name = "volcano_headers",
-    hdrs = glob([
-      "driver/platform/volcano/inc/*.h",
-    ]),
-    includes = ["driver/platform/volcano/inc"]
+    includes = ["driver/variant/ar50lt/inc"]
 )
 
 ddk_headers(
@@ -60,14 +44,16 @@ ddk_headers(
       "driver/variant/common/inc/*.h",
       "driver/platform/common/inc/*.h"
     ]),
-    includes = ["driver/vidc/inc", "driver/variant/common/inc", "driver/platform/common/inc"]
+    includes = ["driver/vidc/inc", "driver/platform/common/inc"]
 )
 
 ddk_headers(
     name = "video_driver_headers",
-    # hdrs = [":pineapple_configs", "uapi_headers", "pineapple_headers", "iris33_headers", "vidc_headers"]
-    hdrs = [":uapi_headers", "pineapple_headers", "cliffs_headers", "iris33_headers", "volcano_headers", "iris2_headers", "vidc_headers"]
+    hdrs = [":uapi_headers", "blair_headers", "ar50lt_headers", "vidc_headers"]
 )
 
-load(":target.bzl", "define_target_modules")
-define_target_modules()
+load(":target.bzl", "define_blair")
+define_blair()
+
+load(":target.bzl", "define_pitti")
+define_pitti()

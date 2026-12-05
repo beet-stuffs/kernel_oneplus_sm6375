@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2020-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2023, Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #include "msm_vidc_power.h"
-#include "msm_vidc_internal.h"
 #include "msm_vidc_debug.h"
+#include "msm_vidc_internal.h"
 #include "msm_vidc_inst.h"
 #include "msm_vidc_core.h"
+#include "msm_vidc_dt.h"
 #include "msm_vidc_driver.h"
 #include "msm_vidc_platform.h"
 #include "msm_vidc_buffer.h"
@@ -20,93 +21,59 @@
 #define MSM_VIDC_MAX_UBWC_COMPLEXITY_FACTOR (4 << 16)
 #define MSM_VIDC_MIN_UBWC_COMPRESSION_RATIO (1 << 16)
 #define MSM_VIDC_MAX_UBWC_COMPRESSION_RATIO (5 << 16)
-#define PASSIVE_VOTE 1000
-
-/**
- * Utility function to enforce some of our assumptions.  Spam calls to this
- * in hotspots in code to double check some of the assumptions that we hold.
- */
-struct lut const *__lut(int width, int height, int fps)
-{
-	int frame_size = height * width, c = 0;
-
-	do {
-		if (LUT[c].frame_size >= frame_size && LUT[c].frame_rate >= fps)
-			return &LUT[c];
-	} while (++c < ARRAY_SIZE(LUT));
-
-	return &LUT[ARRAY_SIZE(LUT) - 1];
-}
-
-fp_t __compression_ratio(struct lut const *entry, int bpp)
-{
-	int c = 0;
-
-	for (c = 0; c < COMPRESSION_RATIO_MAX; ++c) {
-		if (entry->compression_ratio[c].bpp == bpp)
-			return entry->compression_ratio[c].ratio;
-	}
-
-	WARN(true, "Shouldn't be here, LUT possibly corrupted?\n");
-	return FP_ZERO; /* impossible */
-}
-
-
-void __dump(struct dump dump[], int len)
-{
-	int c = 0;
-
-	for (c = 0; c < len; ++c) {
-		char format_line[128] = "", formatted_line[128] = "";
-
-		if (dump[c].val == DUMP_HEADER_MAGIC) {
-			snprintf(formatted_line, sizeof(formatted_line), "%s\n",
-					 dump[c].key);
-		} else {
-			bool fp_format = !strcmp(dump[c].format, DUMP_FP_FMT);
-
-			if (!fp_format) {
-				snprintf(format_line, sizeof(format_line),
-						 "    %-35s: %s\n", dump[c].key,
-						 dump[c].format);
-				snprintf(formatted_line, sizeof(formatted_line),
-						 format_line, dump[c].val);
-			} else {
-				size_t integer_part, fractional_part;
-
-				integer_part = fp_int(dump[c].val);
-				fractional_part = fp_frac(dump[c].val);
-				snprintf(formatted_line, sizeof(formatted_line),
-						 "    %-35s: %zd + %zd/%zd\n",
-						 dump[c].key, integer_part,
-						 fractional_part,
-						 fp_frac_base());
-
-
-			}
-		}
-		d_vpr_b("%s", formatted_line);
-	}
-}
 
 u64 msm_vidc_max_freq(struct msm_vidc_inst *inst)
 {
-	struct msm_vidc_core *core;
-	struct frequency_table *freq_tbl;
+	struct msm_vidc_core* core;
+	struct allowed_clock_rates_table *allowed_clks_tbl;
 	u64 freq = 0;
 
-	core = inst->core;
-
-	if (!core->resource || !core->resource->freq_set.freq_tbl ||
-		!core->resource->freq_set.count) {
-		i_vpr_e(inst, "%s: invalid frequency table\n", __func__);
+	if (!inst || !inst->core) {
+		d_vpr_e("%s: invalid params\n", __func__);
 		return freq;
 	}
-	freq_tbl = core->resource->freq_set.freq_tbl;
-	freq = freq_tbl[0].freq;
+	core = inst->core;
+	if (!core->dt || !core->dt->allowed_clks_tbl) {
+		i_vpr_e(inst, "%s: invalid params\n", __func__);
+		return freq;
+	}
+	allowed_clks_tbl = core->dt->allowed_clks_tbl;
+	freq = allowed_clks_tbl[0].clock_rate;
 
 	i_vpr_l(inst, "%s: rate = %llu\n", __func__, freq);
 	return freq;
+}
+
+int msm_vidc_get_mbps(struct msm_vidc_inst *inst)
+{
+	u32 mbpf, fps;
+
+	mbpf = msm_vidc_get_mbs_per_frame(inst);
+	fps = msm_vidc_get_fps(inst);
+
+	return mbpf * fps;
+}
+
+int msm_vidc_get_inst_load(struct msm_vidc_inst *inst)
+{
+	int load = 0;
+
+	if (!inst || !inst->capabilities) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return -EINVAL;
+	}
+
+	/*
+	 * NRT sessions - clock scaling is based on OPP table.
+	 *              - No load based rejection.
+	 * RT sessions  - clock scaling and session admission based on load.
+	 */
+	if (is_thumbnail_session(inst) || !is_realtime_session(inst))
+		load = 0;
+	else
+		load = msm_vidc_get_mbps(inst);
+
+	return load;
 }
 
 static int fill_dynamic_stats(struct msm_vidc_inst *inst,
@@ -155,15 +122,24 @@ static int fill_dynamic_stats(struct msm_vidc_inst *inst,
 	return 0;
 }
 
-static int msm_vidc_set_buses(struct msm_vidc_inst *inst)
+static int msm_vidc_set_buses(struct msm_vidc_inst* inst)
 {
 	int rc = 0;
-	struct msm_vidc_core *core;
-	struct msm_vidc_inst *temp;
+	struct msm_vidc_core* core;
+	struct msm_vidc_inst* temp;
 	u64 total_bw_ddr = 0, total_bw_llcc = 0;
 	u64 curr_time_ns;
 
+	if (!inst || !inst->core) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return -EINVAL;
+	}
+
 	core = inst->core;
+	if (!core || !core->platform || !core->platform->data.bus_bw_nrt) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return -EINVAL;
+	}
 
 	mutex_lock(&core->lock);
 	curr_time_ns = ktime_get_ns();
@@ -183,14 +159,15 @@ static int msm_vidc_set_buses(struct msm_vidc_inst *inst)
 			break;
 		}
 
+		if (!is_realtime_session(inst)) {
+			temp->power.ddr_bw = core->platform->data.bus_bw_nrt[0];
+			temp->power.sys_cache_bw = core->platform->data.bus_bw_nrt[0];
+		}
+
 		total_bw_ddr += temp->power.ddr_bw;
 		total_bw_llcc += temp->power.sys_cache_bw;
 	}
 	mutex_unlock(&core->lock);
-
-	/* Incase of no video frames to process ensure min passive voting for Tensilica */
-	if (!total_bw_ddr)
-		total_bw_ddr = PASSIVE_VOTE;
 
 	if (msm_vidc_ddr_bw) {
 		d_vpr_l("msm_vidc_ddr_bw %d\n", msm_vidc_ddr_bw);
@@ -216,17 +193,26 @@ int msm_vidc_scale_buses(struct msm_vidc_inst *inst)
 	struct vidc_bus_vote_data *vote_data;
 	struct v4l2_format *out_f;
 	struct v4l2_format *inp_f;
-	u32 operating_rate, frame_rate;
+	int codec = 0, frame_rate, buf_ts_fps;
+	struct msm_vidc_power *power;
+	int initial_window = 0;
 
+	if (!inst || !inst->core || !inst->capabilities) {
+		d_vpr_e("%s: invalid params: %pK\n", __func__, inst);
+		return -EINVAL;
+	}
 	core = inst->core;
-	if (!core->resource) {
-		i_vpr_e(inst, "%s: invalid resource params\n", __func__);
+	power = &inst->power;
+	if (!core->dt) {
+		i_vpr_e(inst, "%s: invalid dt params\n", __func__);
 		return -EINVAL;
 	}
 	vote_data = &inst->bus_data;
 
 	vote_data->power_mode = VIDC_POWER_NORMAL;
-	if (inst->power.buffer_counter < DCVS_WINDOW || is_image_session(inst))
+	initial_window = power->nom_threshold ? power->nom_threshold : DCVS_WINDOW;
+	if (inst->power.buffer_counter < min(initial_window, DCVS_WINDOW) ||
+		is_image_session(inst))
 		vote_data->power_mode = VIDC_POWER_TURBO;
 
 	if (vote_data->power_mode == VIDC_POWER_TURBO)
@@ -234,43 +220,56 @@ int msm_vidc_scale_buses(struct msm_vidc_inst *inst)
 
 	out_f = &inst->fmts[OUTPUT_PORT];
 	inp_f = &inst->fmts[INPUT_PORT];
+	switch (inst->domain) {
+	case MSM_VIDC_DECODER:
+		codec = inp_f->fmt.pix_mp.pixelformat;
+		break;
+	case MSM_VIDC_ENCODER:
+		codec = out_f->fmt.pix_mp.pixelformat;
+		break;
+	default:
+		i_vpr_e(inst, "%s: invalid session_type %#x\n",
+			__func__, inst->domain);
+		break;
+	}
 
+	frame_rate = inst->capabilities->cap[FRAME_RATE].value;
 	vote_data->codec = inst->codec;
 	vote_data->input_width = inp_f->fmt.pix_mp.width;
 	vote_data->input_height = inp_f->fmt.pix_mp.height;
 	vote_data->output_width = out_f->fmt.pix_mp.width;
 	vote_data->output_height = out_f->fmt.pix_mp.height;
-	vote_data->lcu_size = (inst->codec == MSM_VIDC_HEVC ||
-			inst->codec == MSM_VIDC_VP9) ? 32 : 16;
-	if (inst->codec == MSM_VIDC_AV1)
-		vote_data->lcu_size =
-			inst->capabilities[SUPER_BLOCK].value ? 128 : 64;
-	vote_data->fps = inst->max_rate;
+	vote_data->lcu_size = (codec == V4L2_PIX_FMT_HEVC ||
+			codec == V4L2_PIX_FMT_VP9) ? 32 : 16;
+	vote_data->fps = msm_vidc_get_fps(inst);
+	buf_ts_fps = msm_vidc_calc_window_avg_framerate(inst);
+	if (buf_ts_fps > vote_data->fps) {
+		i_vpr_l(inst, "%s: bitstream: fps %d, client rate %u\n", __func__,
+			buf_ts_fps, vote_data->fps);
+		vote_data->fps = buf_ts_fps;
+	}
 
-	if (is_encode_session(inst)) {
+	if (inst->domain == MSM_VIDC_ENCODER) {
 		vote_data->domain = MSM_VIDC_ENCODER;
-		vote_data->bitrate = inst->capabilities[BIT_RATE].value;
-		vote_data->rotation = inst->capabilities[ROTATION].value;
+		vote_data->bitrate = inst->capabilities->cap[BIT_RATE].value;
+		vote_data->rotation = inst->capabilities->cap[ROTATION].value;
 		vote_data->b_frames_enabled =
-			inst->capabilities[B_FRAME].value > 0;
-
-		/* scale bitrate if operating rate is larger than frame rate */
-		frame_rate = msm_vidc_get_frame_rate(inst);
-		operating_rate = inst->max_rate;
-		if (frame_rate && operating_rate && operating_rate > frame_rate)
-			vote_data->bitrate = (vote_data->bitrate / frame_rate) * operating_rate;
-
+			inst->capabilities->cap[B_FRAME].value > 0;
+		/* scale bitrate if operating rate is larger than fps */
+		if (vote_data->fps > (frame_rate >> 16) &&
+			(frame_rate >> 16)) {
+			vote_data->bitrate = vote_data->bitrate /
+				(frame_rate >> 16) * vote_data->fps;
+		}
 		vote_data->num_formats = 1;
-		vote_data->color_formats[0] = v4l2_colorformat_to_driver(inst,
+		vote_data->color_formats[0] = v4l2_colorformat_to_driver(
 			inst->fmts[INPUT_PORT].fmt.pix_mp.pixelformat, __func__);
-		vote_data->vpss_preprocessing_enabled =
-			inst->capabilities[REQUEST_PREPROCESS].value;
-	} else if (is_decode_session(inst)) {
+	} else if (inst->domain == MSM_VIDC_DECODER) {
 		u32 color_format;
 
 		vote_data->domain = MSM_VIDC_DECODER;
 		vote_data->bitrate = inst->max_input_data_size * vote_data->fps * 8;
-		color_format = v4l2_colorformat_to_driver(inst,
+		color_format = v4l2_colorformat_to_driver(
 			inst->fmts[OUTPUT_PORT].fmt.pix_mp.pixelformat, __func__);
 		if (is_linear_colorformat(color_format)) {
 			vote_data->num_formats = 2;
@@ -278,28 +277,19 @@ int msm_vidc_scale_buses(struct msm_vidc_inst *inst)
 			 * 0 index - dpb colorformat
 			 * 1 index - opb colorformat
 			 */
-			if (is_10bit_colorformat(color_format))
+			if (is_10bit_colorformat(color_format)) {
 				vote_data->color_formats[0] = MSM_VIDC_FMT_TP10C;
-			else
+			} else {
 				vote_data->color_formats[0] = MSM_VIDC_FMT_NV12;
-
+			}
 			vote_data->color_formats[1] = color_format;
-		} else if (inst->codec == MSM_VIDC_AV1 &&
-			inst->capabilities[FILM_GRAIN].value) {
-			/*
-			 * UBWC formats with AV1 film grain requires dpb-opb
-			 * split mode
-			 */
-			vote_data->num_formats = 2;
-			vote_data->color_formats[0] =
-				vote_data->color_formats[1] = color_format;
 		} else {
 			vote_data->num_formats = 1;
 			vote_data->color_formats[0] = color_format;
 		}
 	}
-	vote_data->work_mode = inst->capabilities[STAGE].value;
-	if (core->resource->subcache_set.set_to_fw)
+	vote_data->work_mode = inst->capabilities->cap[STAGE].value;
+	if (core->dt->sys_cache_res_set)
 		vote_data->use_sys_cache = true;
 	vote_data->num_vpp_pipes = core->capabilities[NUM_VPP_PIPE].value;
 	fill_dynamic_stats(inst, vote_data);
@@ -308,18 +298,6 @@ int msm_vidc_scale_buses(struct msm_vidc_inst *inst)
 
 	inst->power.ddr_bw = vote_data->calc_bw_ddr;
 	inst->power.sys_cache_bw = vote_data->calc_bw_llcc;
-
-	if (!inst->stats.avg_bw_llcc)
-		inst->stats.avg_bw_llcc = inst->power.sys_cache_bw;
-	else
-		inst->stats.avg_bw_llcc =
-			(inst->stats.avg_bw_llcc + inst->power.sys_cache_bw) / 2;
-
-	if (!inst->stats.avg_bw_ddr)
-		inst->stats.avg_bw_ddr = inst->power.ddr_bw;
-	else
-		inst->stats.avg_bw_ddr =
-			(inst->stats.avg_bw_ddr + inst->power.ddr_bw) / 2;
 
 set_buses:
 	inst->power.power_mode = vote_data->power_mode;
@@ -330,22 +308,24 @@ set_buses:
 	return 0;
 }
 
-int msm_vidc_set_clocks(struct msm_vidc_inst *inst)
+int msm_vidc_set_clocks(struct msm_vidc_inst* inst)
 {
 	int rc = 0;
-	struct msm_vidc_core *core;
-	struct msm_vidc_inst *temp;
+	struct msm_vidc_core* core;
+	struct msm_vidc_inst* temp;
 	u64 freq;
 	u64 rate = 0;
 	bool increment, decrement;
 	u64 curr_time_ns;
 	int i = 0;
 
+	if (!inst || !inst->core) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return -EINVAL;
+	}
 	core = inst->core;
-
-	if (!core->resource || !core->resource->freq_set.freq_tbl ||
-		!core->resource->freq_set.count) {
-		d_vpr_e("%s: invalid frequency table\n", __func__);
+	if (!core->dt || !core->dt->allowed_clks_tbl) {
+		d_vpr_e("%s: invalid dt params\n", __func__);
 		return -EINVAL;
 	}
 
@@ -384,8 +364,8 @@ int msm_vidc_set_clocks(struct msm_vidc_inst *inst)
 	 * keep checking from lowest to highest rate until
 	 * table rate >= requested rate
 	 */
-	for (i = core->resource->freq_set.count - 1; i >= 0; i--) {
-		rate = core->resource->freq_set.freq_tbl[i].freq;
+	for (i = core->dt->allowed_clks_tbl_size - 1; i >= 0; i--) {
+		rate = core->dt->allowed_clks_tbl[i].clock_rate;
 		if (rate >= freq)
 			break;
 	}
@@ -393,10 +373,10 @@ int msm_vidc_set_clocks(struct msm_vidc_inst *inst)
 		i = 0;
 	if (increment) {
 		if (i > 0)
-			rate = core->resource->freq_set.freq_tbl[i - 1].freq;
+			rate = core->dt->allowed_clks_tbl[i - 1].clock_rate;
 	} else if (decrement) {
-		if (i < (int)(core->platform->data.freq_tbl_size - 1))
-			rate = core->resource->freq_set.freq_tbl[i + 1].freq;
+		if (i < (int) (core->dt->allowed_clks_tbl_size - 1))
+			rate = core->dt->allowed_clks_tbl[i + 1].clock_rate;
 	}
 	core->power.clk_freq = (u32)rate;
 
@@ -416,6 +396,11 @@ static int msm_vidc_apply_dcvs(struct msm_vidc_inst *inst)
 	int rc = 0;
 	int bufs_with_fw = 0;
 	struct msm_vidc_power *power;
+
+	if (!inst) {
+		d_vpr_e("%s: invalid params %pK\n", __func__, inst);
+		return -EINVAL;
+	}
 
 	/* skip dcvs */
 	if (!inst->power.dcvs_mode)
@@ -486,13 +471,22 @@ exit:
 int msm_vidc_scale_clocks(struct msm_vidc_inst *inst)
 {
 	struct msm_vidc_core *core;
+	struct msm_vidc_power *power;
+	int initial_window = 0;
 
+	if (!inst || !inst->core) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return -EINVAL;
+	}
 	core = inst->core;
+	power = &inst->power;
+	initial_window = power->nom_threshold ? power->nom_threshold : DCVS_WINDOW;
 
-	if (inst->power.buffer_counter < DCVS_WINDOW ||
-	    is_image_session(inst) ||
-	    is_sub_state(inst, MSM_VIDC_DRC) ||
-	    is_sub_state(inst, MSM_VIDC_DRAIN)) {
+	if (inst->power.buffer_counter < min(initial_window, DCVS_WINDOW) ||
+		is_image_session(inst)
+		|| inst->state == MSM_VIDC_DRAIN
+		|| inst->state == MSM_VIDC_DRC
+		|| inst->state == MSM_VIDC_DRC_DRAIN) {
 		inst->power.min_freq = msm_vidc_max_freq(inst);
 		inst->power.dcvs_flags = 0;
 	} else if (msm_vidc_clock_voting) {
@@ -514,11 +508,11 @@ int msm_vidc_scale_power(struct msm_vidc_inst *inst, bool scale_buses)
 	struct msm_vidc_core *core;
 	struct msm_vidc_buffer *vbuf;
 	u32 data_size = 0;
-	u32 cnt = 0;
-	u32 fps;
-	u32 frame_rate, operating_rate;
-	u32 timestamp_rate = 0, input_rate = 0;
 
+	if (!inst || !inst->core) {
+		d_vpr_e("%s: invalid params %pK\n", __func__, inst);
+		return -EINVAL;
+	}
 	core = inst->core;
 
 	if (!inst->active) {
@@ -527,60 +521,12 @@ int msm_vidc_scale_power(struct msm_vidc_inst *inst, bool scale_buses)
 		inst->active = true;
 	}
 
-	/*
-	 * consider avg. filled length in decode batching case
-	 * to avoid overvoting for the entire batch due to single
-	 * frame with huge filled length
-	 */
-	if (inst->decode_batch.enable) {
-		list_for_each_entry(vbuf, &inst->buffers.input.list, list) {
-			if (vbuf->attr & MSM_VIDC_ATTR_DEFERRED ||
-				vbuf->attr & MSM_VIDC_ATTR_QUEUED) {
-				data_size += vbuf->data_size;
-				cnt++;
-			}
-		}
-		if (cnt)
-			data_size /= cnt;
-	} else {
-		list_for_each_entry(vbuf, &inst->buffers.input.list, list)
-			data_size = max(data_size, vbuf->data_size);
-	}
+	list_for_each_entry(vbuf, &inst->buffers.input.list, list)
+		data_size = max(data_size, vbuf->data_size);
+
+	mutex_lock(&core->lock);
 	inst->max_input_data_size = data_size;
-
-	frame_rate = msm_vidc_get_frame_rate(inst);
-	operating_rate = msm_vidc_get_operating_rate(inst);
-	fps = max(frame_rate, operating_rate);
-	/*
-	 * Consider input queuing rate power scaling in below scenarios
-	 * decoder: non-realtime and realtime as well because client
-	 *          may not set the frame rate / operating rate and
-	 *          we need to rely on input queue rate
-	 * encoder: non-realtime only, for realtime client is expected to
-	 *          queue input buffers at the set frame rate / operating rate
-	 */
-	if (is_decode_session(inst) ||
-		(is_encode_session(inst) && !is_realtime_session(inst))) {
-		/*
-		 * when buffer detected fps is more than client set value by 12.5%,
-		 * utilize buffer detected fps to scale clock.
-		 */
-		timestamp_rate = msm_vidc_get_timestamp_rate(inst);
-		input_rate = msm_vidc_get_input_rate(inst);
-		if (timestamp_rate > (fps + fps / 8))
-			fps = timestamp_rate;
-
-		if (input_rate > fps) {
-			fps = input_rate;
-			/*
-			 * add 6.25% more fps for NRT session to increase power to make
-			 * firmware processing little faster than client queuing rate
-			 */
-			if (!is_realtime_session(inst))
-				fps = fps + fps / 16;
-		}
-	}
-	inst->max_rate = fps;
+	mutex_unlock(&core->lock);
 
 	/* no pending inputs - skip scale power */
 	if (!inst->max_input_data_size)
@@ -595,11 +541,10 @@ int msm_vidc_scale_power(struct msm_vidc_inst *inst, bool scale_buses)
 	}
 
 	i_vpr_hp(inst,
-		"power: inst: clk %lld ddr %d llcc %d dcvs flags %#x fps %u (%u %u %u %u) core: clk %lld ddr %lld llcc %lld\n",
+		"power: inst: clk %lld ddr %d llcc %d dcvs flags %#x, core: clk %lld ddr %lld llcc %lld\n",
 		inst->power.curr_freq, inst->power.ddr_bw,
 		inst->power.sys_cache_bw, inst->power.dcvs_flags,
-		inst->max_rate, frame_rate, operating_rate, timestamp_rate,
-		input_rate, core->power.clk_freq, core->power.bw_ddr,
+		core->power.clk_freq, core->power.bw_ddr,
 		core->power.bw_llcc);
 
 	trace_msm_vidc_perf_power_scale(inst, core->power.clk_freq,
@@ -612,6 +557,11 @@ void msm_vidc_dcvs_data_reset(struct msm_vidc_inst *inst)
 {
 	struct msm_vidc_power *dcvs;
 	u32 min_count, actual_count, max_count;
+
+	if (!inst) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return;
+	}
 
 	dcvs = &inst->power;
 	if (is_encode_session(inst)) {
@@ -644,6 +594,10 @@ void msm_vidc_power_data_reset(struct msm_vidc_inst *inst)
 {
 	int rc = 0;
 
+	if (!inst || !inst->core) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return;
+	}
 	i_vpr_hp(inst, "%s\n", __func__);
 
 	msm_vidc_dcvs_data_reset(inst);
@@ -651,8 +605,6 @@ void msm_vidc_power_data_reset(struct msm_vidc_inst *inst)
 	inst->power.buffer_counter = 0;
 	inst->power.fw_cr = 0;
 	inst->power.fw_cf = INT_MAX;
-	inst->power.fw_av1_tile_rows = 1;
-	inst->power.fw_av1_tile_columns = 1;
 
 	rc = msm_vidc_scale_power(inst, true);
 	if (rc)

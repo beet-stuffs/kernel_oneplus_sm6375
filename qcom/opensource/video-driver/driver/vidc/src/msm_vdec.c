@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2020-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2023 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2023, Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
+#include <media/v4l2_vidc_extensions.h>
 #include "msm_media_info.h"
 #include <linux/v4l2-common.h>
 
@@ -12,28 +13,68 @@
 #include "msm_vidc_inst.h"
 #include "msm_vidc_driver.h"
 #include "msm_vidc_internal.h"
+#include "msm_vidc_platform.h"
 #include "msm_vidc_control.h"
 #include "msm_vidc_debug.h"
 #include "msm_vidc_power.h"
-#include "msm_vidc_platform.h"
+#include "msm_vidc_control.h"
 #include "msm_vidc_memory.h"
 #include "venus_hfi.h"
 #include "hfi_packet.h"
-
 /* TODO: update based on clips */
 #define MAX_DEC_BATCH_SIZE 6
 #define SKIP_BATCH_WINDOW 100
+
+static const u32 msm_vdec_subscribe_for_psc_avc[] = {
+	HFI_PROP_BITSTREAM_RESOLUTION,
+	HFI_PROP_CROP_OFFSETS,
+	HFI_PROP_CODED_FRAMES,
+	HFI_PROP_BUFFER_FW_MIN_OUTPUT_COUNT,
+	HFI_PROP_PIC_ORDER_CNT_TYPE,
+	HFI_PROP_PROFILE,
+	HFI_PROP_LEVEL,
+	HFI_PROP_SIGNAL_COLOR_INFO,
+};
+
+static const u32 msm_vdec_subscribe_for_psc_hevc[] = {
+	HFI_PROP_BITSTREAM_RESOLUTION,
+	HFI_PROP_CROP_OFFSETS,
+	HFI_PROP_LUMA_CHROMA_BIT_DEPTH,
+	HFI_PROP_BUFFER_FW_MIN_OUTPUT_COUNT,
+	HFI_PROP_PROFILE,
+	HFI_PROP_LEVEL,
+	HFI_PROP_TIER,
+	HFI_PROP_SIGNAL_COLOR_INFO,
+};
+
+static const u32 msm_vdec_subscribe_for_psc_vp9[] = {
+	HFI_PROP_BITSTREAM_RESOLUTION,
+	HFI_PROP_CROP_OFFSETS,
+	HFI_PROP_LUMA_CHROMA_BIT_DEPTH,
+	HFI_PROP_BUFFER_FW_MIN_OUTPUT_COUNT,
+	HFI_PROP_PROFILE,
+	HFI_PROP_LEVEL,
+};
+
+static const u32 msm_vdec_input_subscribe_for_properties[] = {
+	HFI_PROP_NO_OUTPUT,
+	HFI_PROP_SUBFRAME_INPUT,
+};
+
+static const u32 msm_vdec_output_subscribe_for_properties[] = {
+	HFI_PROP_WORST_COMPRESSION_RATIO,
+	HFI_PROP_WORST_COMPLEXITY_FACTOR,
+	HFI_PROP_PICTURE_TYPE,
+	HFI_PROP_DPB_LIST,
+	HFI_PROP_CABAC_SESSION,
+	HFI_PROP_FENCE,
+};
 
 static const u32 msm_vdec_internal_buffer_type[] = {
 	MSM_VIDC_BUF_BIN,
 	MSM_VIDC_BUF_COMV,
 	MSM_VIDC_BUF_NON_COMV,
 	MSM_VIDC_BUF_LINE,
-	MSM_VIDC_BUF_PARTIAL_DATA,
-};
-
-static const u32 msm_vdec_output_internal_buffer_type[] = {
-	MSM_VIDC_BUF_DPB,
 };
 
 struct msm_vdec_prop_type_handle {
@@ -44,25 +85,19 @@ struct msm_vdec_prop_type_handle {
 static int msm_vdec_codec_change(struct msm_vidc_inst *inst, u32 v4l2_codec)
 {
 	int rc = 0;
-	bool session_init = false;
+	bool create_inst_handler = false;
 
 	if (!inst->codec)
-		session_init = true;
+		create_inst_handler = true;
 
 	if (inst->codec && inst->fmts[INPUT_PORT].fmt.pix_mp.pixelformat == v4l2_codec)
 		return 0;
 
 	i_vpr_h(inst, "%s: codec changed from %s to %s\n",
-		__func__, v4l2_pixelfmt_name(inst, inst->fmts[INPUT_PORT].fmt.pix_mp.pixelformat),
-		v4l2_pixelfmt_name(inst, v4l2_codec));
+		__func__, v4l2_pixelfmt_name(inst->fmts[INPUT_PORT].fmt.pix_mp.pixelformat),
+		v4l2_pixelfmt_name(v4l2_codec));
 
-	inst->codec = v4l2_codec_to_driver(inst, v4l2_codec, __func__);
-	if (!inst->codec) {
-		i_vpr_e(inst, "%s: invalid codec %#x\n", __func__, v4l2_codec);
-		rc = -EINVAL;
-		goto exit;
-	}
-
+	inst->codec = v4l2_codec_to_driver(v4l2_codec, __func__);
 	inst->fmts[INPUT_PORT].fmt.pix_mp.pixelformat = v4l2_codec;
 	rc = msm_vidc_update_debug_str(inst);
 	if (rc)
@@ -72,24 +107,30 @@ static int msm_vdec_codec_change(struct msm_vidc_inst *inst, u32 v4l2_codec)
 	if (rc)
 		goto exit;
 
-	rc = msm_vidc_ctrl_handler_init(inst, session_init);
-	if (rc)
-		goto exit;
+	if (create_inst_handler) {
+		rc = msm_vidc_ctrl_handler_init(inst, true);
+		if(rc)
+			goto exit;
+	} else {
+		rc = msm_vidc_ctrl_handler_update(inst);
+		if(rc)
+			goto exit;
+	}
 
 	rc = msm_vidc_update_buffer_count(inst, INPUT_PORT);
 	if (rc)
-		goto exit;
+		return rc;
 
 	rc = msm_vidc_update_buffer_count(inst, OUTPUT_PORT);
 	if (rc)
-		goto exit;
+		return rc;
 
 exit:
 	return rc;
 }
 
 static int msm_vdec_set_bitstream_resolution(struct msm_vidc_inst *inst,
-					      enum msm_vidc_port_type port)
+	enum msm_vidc_port_type port)
 {
 	int rc = 0;
 	u32 resolution;
@@ -97,16 +138,16 @@ static int msm_vdec_set_bitstream_resolution(struct msm_vidc_inst *inst,
 	resolution = inst->fmts[INPUT_PORT].fmt.pix_mp.width << 16 |
 		inst->fmts[INPUT_PORT].fmt.pix_mp.height;
 	i_vpr_h(inst, "%s: width: %d height: %d\n", __func__,
-		inst->fmts[INPUT_PORT].fmt.pix_mp.width,
-		inst->fmts[INPUT_PORT].fmt.pix_mp.height);
+			inst->fmts[INPUT_PORT].fmt.pix_mp.width,
+			inst->fmts[INPUT_PORT].fmt.pix_mp.height);
 	inst->subcr_params[port].bitstream_resolution = resolution;
 	rc = venus_hfi_session_property(inst,
-					HFI_PROP_BITSTREAM_RESOLUTION,
-					HFI_HOST_FLAGS_NONE,
-					get_hfi_port(inst, port),
-					HFI_PAYLOAD_U32,
-					&resolution,
-					sizeof(u32));
+			HFI_PROP_BITSTREAM_RESOLUTION,
+			HFI_HOST_FLAGS_NONE,
+			get_hfi_port(inst, port),
+			HFI_PAYLOAD_U32,
+			&resolution,
+			sizeof(u32));
 	if (rc) {
 		i_vpr_e(inst, "%s: set property failed\n", __func__);
 		return rc;
@@ -120,13 +161,13 @@ static int msm_vdec_set_linear_stride_scanline(struct msm_vidc_inst *inst)
 	int rc = 0;
 	u32 stride_y, scanline_y, stride_uv, scanline_uv;
 	u32 payload[2];
-	enum msm_vidc_colorformat_type colorformat;
 
-	colorformat = v4l2_colorformat_to_driver(inst,
-						 inst->fmts[OUTPUT_PORT].fmt.pix_mp.pixelformat,
-						 __func__);
-
-	if (!is_linear_yuv_colorformat(colorformat))
+	if (inst->fmts[OUTPUT_PORT].fmt.pix_mp.pixelformat !=
+		V4L2_PIX_FMT_NV12 &&
+		inst->fmts[OUTPUT_PORT].fmt.pix_mp.pixelformat !=
+		V4L2_PIX_FMT_VIDC_P010 &&
+		inst->fmts[OUTPUT_PORT].fmt.pix_mp.pixelformat !=
+		V4L2_PIX_FMT_NV21)
 		return 0;
 
 	stride_y = inst->fmts[OUTPUT_PORT].fmt.pix_mp.width;
@@ -140,70 +181,12 @@ static int msm_vdec_set_linear_stride_scanline(struct msm_vidc_inst *inst)
 		"stride_uv: %d, scanline_uv: %d", __func__,
 		stride_y, scanline_y, stride_uv, scanline_uv);
 	rc = venus_hfi_session_property(inst,
-					HFI_PROP_LINEAR_STRIDE_SCANLINE,
-					HFI_HOST_FLAGS_NONE,
-					get_hfi_port(inst, OUTPUT_PORT),
-					HFI_PAYLOAD_U64,
-					&payload,
-					sizeof(u64));
-	if (rc) {
-		i_vpr_e(inst, "%s: set property failed\n", __func__);
-		return rc;
-	}
-
-	return rc;
-}
-
-static int msm_vdec_set_ubwc_stride_scanline(struct msm_vidc_inst *inst)
-{
-	int rc = 0;
-	u32 stride_y, scanline_y, stride_uv, scanline_uv;
-	u32 meta_stride_y, meta_scanline_y, meta_stride_uv, meta_scanline_uv;
-	u32 payload[4];
-	struct v4l2_format *f;
-	u32 pix_fmt, width, height, colorformat;
-
-	f = &inst->fmts[OUTPUT_PORT];
-	pix_fmt = f->fmt.pix_mp.pixelformat;
-	width = f->fmt.pix_mp.width;
-	height = f->fmt.pix_mp.height;
-
-	colorformat = v4l2_colorformat_to_driver(inst, pix_fmt, __func__);
-
-	if (inst->codec != MSM_VIDC_AV1 ||
-		(!is_ubwc_colorformat(colorformat)))
-		return 0;
-
-	stride_y = video_y_stride_bytes(colorformat, width);
-	scanline_y = video_y_scanlines(colorformat, height);
-	stride_uv = video_uv_stride_bytes(colorformat, width);
-	scanline_uv = video_uv_scanlines(colorformat, height);
-
-	meta_stride_y = video_y_meta_stride(colorformat, width);
-	meta_scanline_y = video_y_meta_scanlines(colorformat, height);
-	meta_stride_uv = video_uv_meta_stride(colorformat, width);
-	meta_scanline_uv = video_uv_meta_scanlines(colorformat, height);
-
-	payload[0] = stride_y << 16 | scanline_y;
-	payload[1] = stride_uv << 16 | scanline_uv;
-	payload[2] = meta_stride_y << 16 | meta_scanline_y;
-	payload[3] = meta_stride_uv << 16 | meta_scanline_uv;
-
-	i_vpr_h(inst, "%s: stride_y: %d scanline_y: %d "
-		"stride_uv: %d scanline_uv: %d "
-		"meta_stride_y: %d meta_scanline_y: %d "
-		"meta_stride_uv: %d, meta_scanline_uv: %d",
-		__func__,
-		stride_y, scanline_y, stride_uv, scanline_uv,
-		meta_stride_y, meta_scanline_y,
-		meta_stride_uv, meta_scanline_uv);
-	rc = venus_hfi_session_property(inst,
-					HFI_PROP_UBWC_STRIDE_SCANLINE,
-					HFI_HOST_FLAGS_NONE,
-					get_hfi_port(inst, OUTPUT_PORT),
-					HFI_PAYLOAD_U32_ARRAY,
-					&payload[0],
-					sizeof(u32) * 4);
+			HFI_PROP_LINEAR_STRIDE_SCANLINE,
+			HFI_HOST_FLAGS_NONE,
+			get_hfi_port(inst, OUTPUT_PORT),
+			HFI_PAYLOAD_U64,
+			&payload,
+			sizeof(u64));
 	if (rc) {
 		i_vpr_e(inst, "%s: set property failed\n", __func__);
 		return rc;
@@ -213,7 +196,7 @@ static int msm_vdec_set_ubwc_stride_scanline(struct msm_vidc_inst *inst)
 }
 
 static int msm_vdec_set_crop_offsets(struct msm_vidc_inst *inst,
-				      enum msm_vidc_port_type port)
+	enum msm_vidc_port_type port)
 {
 	int rc = 0;
 	u32 left_offset, top_offset, right_offset, bottom_offset;
@@ -226,6 +209,14 @@ static int msm_vdec_set_crop_offsets(struct msm_vidc_inst *inst,
 	bottom_offset = (inst->fmts[INPUT_PORT].fmt.pix_mp.height -
 		inst->crop.height);
 
+	if (inst->psc_or_last_flag_discarded) {
+		left_offset = 1;
+		top_offset = 1;
+		right_offset = 1;
+		bottom_offset = 1;
+		i_vpr_e(inst, "%s: set invalid crop offsets to receive ipsc\n", __func__);
+	}
+
 	payload[0] = left_offset << 16 | top_offset;
 	payload[1] = right_offset << 16 | bottom_offset;
 	i_vpr_h(inst, "%s: left_offset: %d top_offset: %d "
@@ -234,12 +225,12 @@ static int msm_vdec_set_crop_offsets(struct msm_vidc_inst *inst,
 	inst->subcr_params[port].crop_offsets[0] = payload[0];
 	inst->subcr_params[port].crop_offsets[1] = payload[1];
 	rc = venus_hfi_session_property(inst,
-					HFI_PROP_CROP_OFFSETS,
-					HFI_HOST_FLAGS_NONE,
-					get_hfi_port(inst, port),
-					HFI_PAYLOAD_64_PACKED,
-					&payload,
-					sizeof(u64));
+			HFI_PROP_CROP_OFFSETS,
+			HFI_HOST_FLAGS_NONE,
+			get_hfi_port(inst, port),
+			HFI_PAYLOAD_64_PACKED,
+			&payload,
+			sizeof(u64));
 	if (rc) {
 		i_vpr_e(inst, "%s: set property failed\n", __func__);
 		return rc;
@@ -249,33 +240,38 @@ static int msm_vdec_set_crop_offsets(struct msm_vidc_inst *inst,
 }
 
 static int msm_vdec_set_bit_depth(struct msm_vidc_inst *inst,
-				   enum msm_vidc_port_type port)
+	enum msm_vidc_port_type port)
 {
 	int rc = 0;
-	u32 pix_fmt;
+	u32 colorformat;
 	u32 bitdepth = 8 << 16 | 8;
-	enum msm_vidc_colorformat_type colorformat;
 
 	if (port != INPUT_PORT && port != OUTPUT_PORT) {
 		i_vpr_e(inst, "%s: invalid port %d\n", __func__, port);
 		return -EINVAL;
 	}
 
-	pix_fmt = inst->fmts[OUTPUT_PORT].fmt.pix_mp.pixelformat;
-	colorformat = v4l2_colorformat_to_driver(inst, pix_fmt, __func__);
-	if (is_10bit_colorformat(colorformat))
+	colorformat = inst->fmts[OUTPUT_PORT].fmt.pix_mp.pixelformat;
+	if (colorformat == V4L2_PIX_FMT_VIDC_P010 ||
+	    colorformat == V4L2_PIX_FMT_VIDC_TP10C)
 		bitdepth = 10 << 16 | 10;
 
 	inst->subcr_params[port].bit_depth = bitdepth;
 	msm_vidc_update_cap_value(inst, BIT_DEPTH, bitdepth, __func__);
+
+	if (!inst->capabilities->cap[BIT_DEPTH].hfi_id) {
+		i_vpr_h(inst, "%s: HFI_PROP_LUMA_CHROMA_BIT_DEPTH is not supported\n", __func__);
+		return 0;
+	}
+
 	i_vpr_h(inst, "%s: bit depth: %#x", __func__, bitdepth);
 	rc = venus_hfi_session_property(inst,
-					HFI_PROP_LUMA_CHROMA_BIT_DEPTH,
-					HFI_HOST_FLAGS_NONE,
-					get_hfi_port(inst, port),
-					HFI_PAYLOAD_U32,
-					&bitdepth,
-					sizeof(u32));
+			HFI_PROP_LUMA_CHROMA_BIT_DEPTH,
+			HFI_HOST_FLAGS_NONE,
+			get_hfi_port(inst, port),
+			HFI_PAYLOAD_U32,
+			&bitdepth,
+			sizeof(u32));
 	if (rc) {
 		i_vpr_e(inst, "%s: set property failed\n", __func__);
 		return rc;
@@ -283,7 +279,6 @@ static int msm_vdec_set_bit_depth(struct msm_vidc_inst *inst,
 
 	return rc;
 }
-
 //todo: enable when needed
 /*
 static int msm_vdec_set_cabac(struct msm_vidc_inst *inst,
@@ -297,7 +292,7 @@ static int msm_vdec_set_cabac(struct msm_vidc_inst *inst,
 		return -EINVAL;
 	}
 
-	cabac = inst->capabilities[ENTROPY_MODE].value;
+	cabac = inst->capabilities->cap[ENTROPY_MODE].value;
 	inst->subcr_params[port].cabac = cabac;
 	i_vpr_h(inst, "%s: entropy mode: %d", __func__, cabac);
 	rc = venus_hfi_session_property(inst,
@@ -312,9 +307,9 @@ static int msm_vdec_set_cabac(struct msm_vidc_inst *inst,
 
 	return rc;
 }
- */
+*/
 static int msm_vdec_set_coded_frames(struct msm_vidc_inst *inst,
-				      enum msm_vidc_port_type port)
+	enum msm_vidc_port_type port)
 {
 	int rc = 0;
 	u32 coded_frames = 0;
@@ -324,18 +319,24 @@ static int msm_vdec_set_coded_frames(struct msm_vidc_inst *inst,
 		return -EINVAL;
 	}
 
-	if (inst->capabilities[CODED_FRAMES].value ==
+	if (inst->capabilities->cap[CODED_FRAMES].value ==
 			CODED_FRAMES_PROGRESSIVE)
 		coded_frames = HFI_BITMASK_FRAME_MBS_ONLY_FLAG;
 	inst->subcr_params[port].coded_frames = coded_frames;
+
+	if (!inst->capabilities->cap[CODED_FRAMES].hfi_id) {
+		i_vpr_h(inst, "%s: HFI_PROP_CODED_FRAMES is not supported\n", __func__);
+		return 0;
+	}
+
 	i_vpr_h(inst, "%s: coded frames: %d", __func__, coded_frames);
 	rc = venus_hfi_session_property(inst,
-					HFI_PROP_CODED_FRAMES,
-					HFI_HOST_FLAGS_NONE,
-					get_hfi_port(inst, port),
-					HFI_PAYLOAD_U32,
-					&coded_frames,
-					sizeof(u32));
+			HFI_PROP_CODED_FRAMES,
+			HFI_HOST_FLAGS_NONE,
+			get_hfi_port(inst, port),
+			HFI_PAYLOAD_U32,
+			&coded_frames,
+			sizeof(u32));
 	if (rc) {
 		i_vpr_e(inst, "%s: set property failed\n", __func__);
 		return rc;
@@ -401,36 +402,8 @@ static int msm_vdec_set_picture_order_count(struct msm_vidc_inst *inst,
 	return rc;
 }
 
-static int msm_vdec_set_max_num_reorder_frames(struct msm_vidc_inst *inst,
-						enum msm_vidc_port_type port)
-{
-	int rc = 0;
-	u32 reorder_frames = 0;
-
-	if (port != INPUT_PORT && port != OUTPUT_PORT) {
-		i_vpr_e(inst, "%s: invalid port %d\n", __func__, port);
-		return -EINVAL;
-	}
-
-	reorder_frames = inst->subcr_params[port].max_num_reorder_frames;
-	i_vpr_h(inst, "%s: max reorder frames count: %d", __func__, reorder_frames);
-	rc = venus_hfi_session_property(inst,
-					HFI_PROP_MAX_NUM_REORDER_FRAMES,
-					HFI_HOST_FLAGS_NONE,
-					get_hfi_port(inst, port),
-					HFI_PAYLOAD_U32,
-					&reorder_frames,
-					sizeof(u32));
-	if (rc) {
-		i_vpr_e(inst, "%s: set property failed\n", __func__);
-		return rc;
-	}
-
-	return rc;
-}
-
 static int msm_vdec_set_colorspace(struct msm_vidc_inst *inst,
-				    enum msm_vidc_port_type port)
+	enum msm_vidc_port_type port)
 {
 	int rc = 0;
 	u32 primaries = MSM_VIDC_PRIMARIES_RESERVED;
@@ -447,7 +420,9 @@ static int msm_vdec_set_colorspace(struct msm_vidc_inst *inst,
 		return -EINVAL;
 	}
 
-	if (inst->codec == MSM_VIDC_VP9)
+	if (inst->codec != MSM_VIDC_H264 &&
+		inst->codec != MSM_VIDC_HEVC &&
+		inst->codec != MSM_VIDC_HEIC)
 		return 0;
 
 	if (inst->fmts[port].fmt.pix_mp.colorspace != V4L2_COLORSPACE_DEFAULT ||
@@ -481,12 +456,12 @@ static int msm_vdec_set_colorspace(struct msm_vidc_inst *inst,
 	inst->subcr_params[port].color_info = color_info;
 	i_vpr_h(inst, "%s: color info: %#x\n", __func__, color_info);
 	rc = venus_hfi_session_property(inst,
-					HFI_PROP_SIGNAL_COLOR_INFO,
-					HFI_HOST_FLAGS_NONE,
-					get_hfi_port(inst, port),
-					HFI_PAYLOAD_32_PACKED,
-					&color_info,
-						sizeof(u32));
+			HFI_PROP_SIGNAL_COLOR_INFO,
+			HFI_HOST_FLAGS_NONE,
+			get_hfi_port(inst, port),
+			HFI_PAYLOAD_32_PACKED,
+			&color_info,
+			sizeof(u32));
 	if (rc) {
 		i_vpr_e(inst, "%s: set property failed\n", __func__);
 		return rc;
@@ -496,7 +471,7 @@ static int msm_vdec_set_colorspace(struct msm_vidc_inst *inst,
 }
 
 static int msm_vdec_set_profile(struct msm_vidc_inst *inst,
-				 enum msm_vidc_port_type port)
+	enum msm_vidc_port_type port)
 {
 	int rc = 0;
 	u32 profile;
@@ -506,16 +481,22 @@ static int msm_vdec_set_profile(struct msm_vidc_inst *inst,
 		return -EINVAL;
 	}
 
-	profile = inst->capabilities[PROFILE].value;
+	profile = inst->capabilities->cap[PROFILE].value;
 	inst->subcr_params[port].profile = profile;
 	i_vpr_h(inst, "%s: profile: %d", __func__, profile);
+
+	if (!inst->capabilities->cap[PROFILE].hfi_id) {
+		i_vpr_h(inst, "%s: HFI_PROP_PROFILE is not supported\n", __func__);
+		return 0;
+	}
+
 	rc = venus_hfi_session_property(inst,
-					HFI_PROP_PROFILE,
-					HFI_HOST_FLAGS_NONE,
-					get_hfi_port(inst, port),
-					HFI_PAYLOAD_U32_ENUM,
-					&profile,
-					sizeof(u32));
+			HFI_PROP_PROFILE,
+			HFI_HOST_FLAGS_NONE,
+			get_hfi_port(inst, port),
+			HFI_PAYLOAD_U32_ENUM,
+			&profile,
+			sizeof(u32));
 	if (rc) {
 		i_vpr_e(inst, "%s: set property failed\n", __func__);
 		return rc;
@@ -525,7 +506,7 @@ static int msm_vdec_set_profile(struct msm_vidc_inst *inst,
 }
 
 static int msm_vdec_set_level(struct msm_vidc_inst *inst,
-			       enum msm_vidc_port_type port)
+	enum msm_vidc_port_type port)
 {
 	int rc = 0;
 	u32 level;
@@ -535,16 +516,22 @@ static int msm_vdec_set_level(struct msm_vidc_inst *inst,
 		return -EINVAL;
 	}
 
-	level = inst->capabilities[LEVEL].value;
+	level = inst->capabilities->cap[LEVEL].value;
 	inst->subcr_params[port].level = level;
 	i_vpr_h(inst, "%s: level: %d", __func__, level);
+
+	if (!inst->capabilities->cap[LEVEL].hfi_id) {
+		i_vpr_h(inst, "%s: HFI_PROP_LEVEL is not supported\n", __func__);
+		return 0;
+	}
+
 	rc = venus_hfi_session_property(inst,
-					HFI_PROP_LEVEL,
-					HFI_HOST_FLAGS_NONE,
-					get_hfi_port(inst, port),
-					HFI_PAYLOAD_U32_ENUM,
-					&level,
-					sizeof(u32));
+			HFI_PROP_LEVEL,
+			HFI_HOST_FLAGS_NONE,
+			get_hfi_port(inst, port),
+			HFI_PAYLOAD_U32_ENUM,
+			&level,
+			sizeof(u32));
 	if (rc) {
 		i_vpr_e(inst, "%s: set property failed\n", __func__);
 		return rc;
@@ -564,102 +551,21 @@ static int msm_vdec_set_tier(struct msm_vidc_inst *inst,
 		return -EINVAL;
 	}
 
-	tier = inst->capabilities[HEVC_TIER].value;
+	tier = inst->capabilities->cap[HEVC_TIER].value;
 	inst->subcr_params[port].tier = tier;
 	i_vpr_h(inst, "%s: tier: %d", __func__, tier);
-	rc = venus_hfi_session_property(inst,
-					HFI_PROP_TIER,
-					HFI_HOST_FLAGS_NONE,
-					get_hfi_port(inst, port),
-					HFI_PAYLOAD_U32_ENUM,
-					&tier,
-					sizeof(u32));
-	if (rc) {
-		i_vpr_e(inst, "%s: set property failed\n", __func__);
-		return rc;
-	}
 
-	return rc;
-}
-
-static int msm_vdec_set_av1_film_grain_present(struct msm_vidc_inst *inst,
-						enum msm_vidc_port_type port)
-{
-	int rc = 0;
-	u32 fg_present;
-
-	if (port != INPUT_PORT && port != OUTPUT_PORT) {
-		i_vpr_e(inst, "%s: invalid port %d\n", __func__, port);
-		return -EINVAL;
-	}
-
-	inst->subcr_params[port].av1_film_grain_present =
-		inst->capabilities[FILM_GRAIN].value;
-	fg_present = inst->subcr_params[port].av1_film_grain_present;
-	i_vpr_h(inst, "%s: film grain present: %d", __func__, fg_present);
-	rc = venus_hfi_session_property(inst,
-			HFI_PROP_AV1_FILM_GRAIN_PRESENT,
-			HFI_HOST_FLAGS_NONE,
-			get_hfi_port(inst, port),
-			HFI_PAYLOAD_U32_ENUM,
-			&fg_present,
-			sizeof(u32));
-	if (rc) {
-		i_vpr_e(inst, "%s: set property failed\n", __func__);
-		return rc;
-	}
-
-	return rc;
-}
-
-static int msm_vdec_set_av1_superblock_enabled(struct msm_vidc_inst *inst,
-	enum msm_vidc_port_type port)
-{
-	int rc = 0;
-	u32 sb_enabled;
-
-	if (port != INPUT_PORT && port != OUTPUT_PORT) {
-		i_vpr_e(inst, "%s: invalid port %d\n", __func__, port);
-		return -EINVAL;
-	}
-
-	inst->subcr_params[port].av1_super_block_enabled =
-		inst->capabilities[SUPER_BLOCK].value;
-	sb_enabled = inst->subcr_params[port].av1_super_block_enabled;
-	i_vpr_h(inst, "%s: super block enabled: %d", __func__, sb_enabled);
-	rc = venus_hfi_session_property(inst,
-			HFI_PROP_AV1_SUPER_BLOCK_ENABLED,
-			HFI_HOST_FLAGS_NONE,
-			get_hfi_port(inst, port),
-			HFI_PAYLOAD_U32_ENUM,
-			&sb_enabled,
-			sizeof(u32));
-	if (rc) {
-		i_vpr_e(inst, "%s: set property failed\n", __func__);
-		return rc;
-	}
-
-	return rc;
-}
-
-static int msm_vdec_set_opb_enable(struct msm_vidc_inst *inst)
-{
-	int rc = 0;
-	u32 opb_enable = 0;
-
-	if (inst->codec != MSM_VIDC_AV1)
+	if (!inst->capabilities->cap[HEVC_TIER].hfi_id) {
+		i_vpr_h(inst, "%s: HFI_PROP_TIER is not supported\n", __func__);
 		return 0;
+	}
 
-	if (is_split_mode_enabled(inst))
-		opb_enable = 1;
-
-	i_vpr_h(inst, "%s: OPB enable: %d",  __func__, opb_enable);
 	rc = venus_hfi_session_property(inst,
-			HFI_PROP_OPB_ENABLE,
+			HFI_PROP_TIER,
 			HFI_HOST_FLAGS_NONE,
-			get_hfi_port(inst, OUTPUT_PORT),
-			HFI_PAYLOAD_U32,
-			&opb_enable,
+			get_hfi_port(inst, port),
+			HFI_PAYLOAD_U32_ENUM,
+			&tier,
 			sizeof(u32));
 	if (rc) {
 		i_vpr_e(inst, "%s: set property failed\n", __func__);
@@ -677,7 +583,7 @@ static int msm_vdec_set_colorformat(struct msm_vidc_inst *inst)
 	u32 hfi_colorformat;
 
 	pixelformat = inst->fmts[OUTPUT_PORT].fmt.pix_mp.pixelformat;
-	colorformat = v4l2_colorformat_to_driver(inst, pixelformat, __func__);
+	colorformat = v4l2_colorformat_to_driver(pixelformat, __func__);
 	hfi_colorformat = get_hfi_colorformat(inst, colorformat);
 	i_vpr_h(inst, "%s: hfi colorformat: %d",
 		__func__, hfi_colorformat);
@@ -696,13 +602,259 @@ static int msm_vdec_set_colorformat(struct msm_vidc_inst *inst)
 	return rc;
 }
 
+static int msm_vdec_set_output_order(struct msm_vidc_inst *inst,
+	enum msm_vidc_port_type port)
+{
+	int rc = 0;
+	u32 output_order = 0;
+
+	if (port != INPUT_PORT) {
+		i_vpr_e(inst, "%s: invalid port %d\n", __func__, port);
+		return -EINVAL;
+	}
+
+	if (inst->capabilities->cap[THUMBNAIL_MODE].value ||
+		(inst->capabilities->cap[DISPLAY_DELAY_ENABLE].value &&
+		!inst->capabilities->cap[DISPLAY_DELAY].value))
+		output_order = 1;
+
+	if (!inst->capabilities->cap[DISPLAY_DELAY_ENABLE].hfi_id) {
+		i_vpr_h(inst, "%s: HFI_PROP_DECODE_ORDER_OUTPUT is not supported\n",
+			__func__);
+		return 0;
+	}
+
+	i_vpr_h(inst, "%s: output order: %d", __func__, output_order);
+	rc = venus_hfi_session_property(inst,
+			HFI_PROP_DECODE_ORDER_OUTPUT,
+			HFI_HOST_FLAGS_NONE,
+			get_hfi_port(inst, port),
+			HFI_PAYLOAD_U32,
+			&output_order,
+			sizeof(u32));
+	if (rc) {
+		i_vpr_e(inst, "%s: set property failed\n", __func__);
+		return rc;
+	}
+
+	return rc;
+}
+
+static int msm_vdec_set_rap_frame(struct msm_vidc_inst *inst,
+	enum msm_vidc_port_type port)
+{
+	int rc = 0;
+	u32 rap_frame = true;
+
+	if (port != INPUT_PORT) {
+		i_vpr_e(inst, "%s: invalid port %d\n", __func__, port);
+		return -EINVAL;
+	}
+
+	if (!inst->capabilities->cap[RAP_FRAME].hfi_id) {
+		i_vpr_h(inst, "%s: HFI_PROP_DEC_START_FROM_RAP_FRAME is not supported\n",
+			__func__);
+		return 0;
+	}
+
+	rap_frame = inst->capabilities->cap[RAP_FRAME].value;
+	i_vpr_h(inst, "%s: start from rap frame: %d", __func__, rap_frame);
+	rc = venus_hfi_session_property(inst,
+			HFI_PROP_DEC_START_FROM_RAP_FRAME,
+			HFI_HOST_FLAGS_NONE,
+			get_hfi_port(inst, port),
+			HFI_PAYLOAD_U32,
+			&rap_frame,
+			sizeof(u32));
+	if (rc) {
+		i_vpr_e(inst, "%s: set property failed\n", __func__);
+		return rc;
+	}
+
+	return rc;
+}
+
+static int msm_vdec_set_thumbnail_mode(struct msm_vidc_inst *inst,
+	enum msm_vidc_port_type port)
+{
+	int rc = 0;
+	u32 thumbnail_mode = 0;
+
+	if (port != INPUT_PORT) {
+		i_vpr_e(inst, "%s: invalid port %d\n", __func__, port);
+		return -EINVAL;
+	}
+
+	if (!inst->capabilities->cap[THUMBNAIL_MODE].hfi_id) {
+		i_vpr_h(inst, "%s: HFI_PROP_THUMBNAIL_MODE is not supported\n",
+			__func__);
+		return 0;
+	}
+
+	thumbnail_mode = inst->capabilities->cap[THUMBNAIL_MODE].value;
+	i_vpr_h(inst, "%s: thumbnail mode: %d", __func__, thumbnail_mode);
+	rc = venus_hfi_session_property(inst,
+			HFI_PROP_THUMBNAIL_MODE,
+			HFI_HOST_FLAGS_NONE,
+			get_hfi_port(inst, port),
+			HFI_PAYLOAD_U32,
+			&thumbnail_mode,
+			sizeof(u32));
+	if (rc) {
+		i_vpr_e(inst, "%s: set property failed\n", __func__);
+		return rc;
+	}
+
+	return rc;
+}
+
+static int msm_vdec_set_conceal_color_8bit(struct msm_vidc_inst *inst,
+	enum msm_vidc_port_type port)
+{
+	int rc = 0;
+	u32 conceal_color_8bit;
+
+	if (port != INPUT_PORT) {
+		i_vpr_e(inst, "%s: invalid port %d\n", __func__, port);
+		return -EINVAL;
+	}
+
+	if (!inst->capabilities->cap[CONCEAL_COLOR_8BIT].hfi_id) {
+		i_vpr_h(inst, "%s: HFI_PROP_CONCEAL_COLOR_8BIT is not supported\n",
+			__func__);
+		return 0;
+	}
+
+	conceal_color_8bit = inst->capabilities->cap[CONCEAL_COLOR_8BIT].value;
+	i_vpr_h(inst, "%s: conceal color 8bit: %#x",
+		__func__, conceal_color_8bit);
+	rc = venus_hfi_session_property(inst,
+			HFI_PROP_CONCEAL_COLOR_8BIT,
+			HFI_HOST_FLAGS_NONE,
+			get_hfi_port(inst, port),
+			HFI_PAYLOAD_32_PACKED,
+			&conceal_color_8bit,
+			sizeof(u32));
+	if (rc) {
+		i_vpr_e(inst, "%s: set property failed\n", __func__);
+		return rc;
+	}
+
+	return rc;
+}
+
+static int msm_vdec_set_conceal_color_10bit(struct msm_vidc_inst *inst,
+	enum msm_vidc_port_type port)
+{
+	int rc = 0;
+	u32 conceal_color_10bit;
+
+	if (port != INPUT_PORT) {
+		i_vpr_e(inst, "%s: invalid port %d\n", __func__, port);
+		return -EINVAL;
+	}
+
+	if (!inst->capabilities->cap[CONCEAL_COLOR_10BIT].hfi_id) {
+		i_vpr_h(inst, "%s: HFI_PROP_CONCEAL_COLOR_10BIT is not supported\n",
+			__func__);
+		return 0;
+	}
+
+	conceal_color_10bit = inst->capabilities->cap[CONCEAL_COLOR_10BIT].value;
+	i_vpr_h(inst, "%s: conceal color 10bit: %#x",
+		__func__, conceal_color_10bit);
+	rc = venus_hfi_session_property(inst,
+			HFI_PROP_CONCEAL_COLOR_10BIT,
+			HFI_HOST_FLAGS_NONE,
+			get_hfi_port(inst, port),
+			HFI_PAYLOAD_32_PACKED,
+			&conceal_color_10bit,
+			sizeof(u32));
+	if (rc) {
+		i_vpr_e(inst, "%s: set property failed\n", __func__);
+		return rc;
+	}
+
+	return rc;
+}
+
+static int msm_vdec_set_host_max_buf_count(struct msm_vidc_inst *inst,
+	enum msm_vidc_port_type port)
+{
+	int rc = 0;
+	u32 count = DEFAULT_MAX_HOST_BUF_COUNT;
+
+	if (is_image_session(inst))
+		count = DEFAULT_MAX_HOST_BURST_BUF_COUNT;
+
+	i_vpr_h(inst, "%s: count: %u port: %u\n", __func__, count, port);
+	rc = venus_hfi_session_property(inst,
+			HFI_PROP_BUFFER_HOST_MAX_COUNT,
+			HFI_HOST_FLAGS_NONE,
+			get_hfi_port(inst, port),
+			HFI_PAYLOAD_U32,
+			&count,
+			sizeof(u32));
+	if (rc) {
+		i_vpr_e(inst, "%s: set property failed\n", __func__);
+		return rc;
+	}
+
+	return 0;
+}
+
+static int msm_vdec_set_input_properties(struct msm_vidc_inst *inst)
+{
+	int rc = 0;
+
+	if (!inst) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return -EINVAL;
+	}
+
+	rc = msm_vidc_set_stage(inst, STAGE);
+	if (rc)
+		return rc;
+
+	rc = msm_vidc_set_pipe(inst, PIPE);
+	if (rc)
+		return rc;
+
+	rc = msm_vdec_set_output_order(inst, INPUT_PORT);
+	if (rc)
+		return rc;
+
+	rc = msm_vdec_set_thumbnail_mode(inst, INPUT_PORT);
+	if (rc)
+		return rc;
+
+	rc = msm_vdec_set_rap_frame(inst, INPUT_PORT);
+	if (rc)
+		return rc;
+
+	rc = msm_vdec_set_conceal_color_8bit(inst, INPUT_PORT);
+	if (rc)
+		return rc;
+
+	rc = msm_vdec_set_conceal_color_10bit(inst, INPUT_PORT);
+	if (rc)
+		return rc;
+
+	rc = msm_vdec_set_host_max_buf_count(inst, INPUT_PORT);
+	if (rc)
+		return rc;
+
+	return rc;
+}
+
 static int msm_vdec_set_output_properties(struct msm_vidc_inst *inst)
 {
 	int rc = 0;
 
-	rc = msm_vdec_set_opb_enable(inst);
-	if (rc)
-		return rc;
+	if (!inst) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return -EINVAL;
+	}
 
 	rc = msm_vdec_set_colorformat(inst);
 	if (rc)
@@ -712,7 +864,7 @@ static int msm_vdec_set_output_properties(struct msm_vidc_inst *inst)
 	if (rc)
 		return rc;
 
-	rc = msm_vdec_set_ubwc_stride_scanline(inst);
+	rc = msm_vdec_set_host_max_buf_count(inst, OUTPUT_PORT);
 	if (rc)
 		return rc;
 
@@ -723,31 +875,15 @@ static int msm_vdec_set_output_properties(struct msm_vidc_inst *inst)
 	return rc;
 }
 
-static bool msm_vdec_check_outbuf_fence_allowed(struct msm_vidc_inst *inst)
-{
-	u32 reorder_count = inst->capabilities[MAX_NUM_REORDER_FRAMES].value >> 16;
-
-	/* no need of checking for reordering/interlace for vp9/av1 */
-	if (inst->codec == MSM_VIDC_VP9 || inst->codec == MSM_VIDC_AV1)
-		return true;
-
-	if (inst->capabilities[CODED_FRAMES].value == CODED_FRAMES_INTERLACE ||
-		(!inst->capabilities[OUTPUT_ORDER].value && reorder_count)) {
-		i_vpr_e(inst,
-			"%s: outbuf tx fence is unsupported for coded frames %d or output order %d and reorder frames %d\n",
-			__func__, inst->capabilities[CODED_FRAMES].value,
-			inst->capabilities[OUTPUT_ORDER].value,
-			(inst->capabilities[MAX_NUM_REORDER_FRAMES].value >> 16));
-		return false;
-	}
-
-	return true;
-}
-
-int msm_vdec_get_input_internal_buffers(struct msm_vidc_inst *inst)
+static int msm_vdec_get_input_internal_buffers(struct msm_vidc_inst *inst)
 {
 	int rc = 0;
 	u32 i = 0;
+
+	if (!inst) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return -EINVAL;
+	}
 
 	for (i = 0; i < ARRAY_SIZE(msm_vdec_internal_buffer_type); i++) {
 		rc = msm_vidc_get_internal_buffers(inst, msm_vdec_internal_buffer_type[i]);
@@ -762,6 +898,11 @@ static int msm_vdec_get_output_internal_buffers(struct msm_vidc_inst *inst)
 {
 	int rc = 0;
 
+	if (!inst) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return -EINVAL;
+	}
+
 	rc = msm_vidc_get_internal_buffers(inst, MSM_VIDC_BUF_DPB);
 	if (rc)
 		return rc;
@@ -769,57 +910,7 @@ static int msm_vdec_get_output_internal_buffers(struct msm_vidc_inst *inst)
 	return rc;
 }
 
-static int msm_vdec_destroy_internal_buffers(struct msm_vidc_inst *inst,
-		enum msm_vidc_port_type port)
-{
-	int rc = 0;
-	struct msm_vidc_buffers *buffers;
-	struct msm_vidc_buffer *buf, *dummy;
-	const u32 *internal_buf_type;
-	u32 i, len;
-
-	if (port == INPUT_PORT) {
-		internal_buf_type = msm_vdec_internal_buffer_type;
-		len = ARRAY_SIZE(msm_vdec_internal_buffer_type);
-	} else {
-		internal_buf_type = msm_vdec_output_internal_buffer_type;
-		len = ARRAY_SIZE(msm_vdec_output_internal_buffer_type);
-	}
-
-	for (i = 0; i < len; i++) {
-		buffers = msm_vidc_get_buffers(inst, internal_buf_type[i], __func__);
-		if (!buffers)
-			return -EINVAL;
-
-		if (buffers->reuse) {
-			i_vpr_l(inst, "%s: reuse enabled for %s\n", __func__,
-				buf_name(internal_buf_type[i]));
-			continue;
-		}
-
-		list_for_each_entry_safe(buf, dummy, &buffers->list, list) {
-			/*
-			 * do not destroy internal buffer (DPB buffer) if firmware
-			 * did not return it, so skip if QUEUED flag is present
-			 */
-			if (buf->attr & MSM_VIDC_ATTR_QUEUED)
-				continue;
-
-			i_vpr_h(inst,
-				"%s: destroying internal buffer: type %d idx %d fd %d addr %#llx size %d\n",
-				__func__, buf->type, buf->index, buf->fd,
-				buf->device_addr, buf->buffer_size);
-
-			rc = msm_vidc_destroy_internal_buffer(inst, buf);
-			if (rc)
-				return rc;
-		}
-	}
-
-	return 0;
-}
-
-int msm_vdec_create_input_internal_buffers(struct msm_vidc_inst *inst)
+static int msm_vdec_create_input_internal_buffers(struct msm_vidc_inst *inst)
 {
 	int rc = 0;
 	u32 i = 0;
@@ -844,7 +935,7 @@ static int msm_vdec_create_output_internal_buffers(struct msm_vidc_inst *inst)
 	return 0;
 }
 
-int msm_vdec_queue_input_internal_buffers(struct msm_vidc_inst *inst)
+static int msm_vdec_queue_input_internal_buffers(struct msm_vidc_inst *inst)
 {
 	int rc = 0;
 	u32 i = 0;
@@ -869,12 +960,12 @@ static int msm_vdec_queue_output_internal_buffers(struct msm_vidc_inst *inst)
 	return 0;
 }
 
-int msm_vdec_release_input_internal_buffers(struct msm_vidc_inst *inst)
+static int msm_vdec_release_input_internal_buffers(struct msm_vidc_inst *inst)
 {
 	int rc = 0;
 	u32 i = 0;
 
-	i_vpr_h(inst, "%s()\n", __func__);
+	i_vpr_h(inst, "%s()\n",__func__);
 
 	for (i = 0; i < ARRAY_SIZE(msm_vdec_internal_buffer_type); i++) {
 		rc = msm_vidc_release_internal_buffers(inst, msm_vdec_internal_buffer_type[i]);
@@ -901,31 +992,29 @@ static int msm_vdec_subscribe_input_port_settings_change(struct msm_vidc_inst *i
 		{HFI_PROP_CODED_FRAMES,                  msm_vdec_set_coded_frames           },
 		{HFI_PROP_BUFFER_FW_MIN_OUTPUT_COUNT,    msm_vdec_set_min_output_count       },
 		{HFI_PROP_PIC_ORDER_CNT_TYPE,            msm_vdec_set_picture_order_count    },
-		{HFI_PROP_MAX_NUM_REORDER_FRAMES,        msm_vdec_set_max_num_reorder_frames },
 		{HFI_PROP_SIGNAL_COLOR_INFO,             msm_vdec_set_colorspace             },
 		{HFI_PROP_PROFILE,                       msm_vdec_set_profile                },
 		{HFI_PROP_LEVEL,                         msm_vdec_set_level                  },
 		{HFI_PROP_TIER,                          msm_vdec_set_tier                   },
-		{HFI_PROP_AV1_FILM_GRAIN_PRESENT,        msm_vdec_set_av1_film_grain_present },
-		{HFI_PROP_AV1_SUPER_BLOCK_ENABLED,       msm_vdec_set_av1_superblock_enabled },
 	};
 
+	if (!inst || !inst->core) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return -EINVAL;
+	}
+	core = inst->core;
 	i_vpr_h(inst, "%s()\n", __func__);
 
-	core = inst->core;
 	payload[0] = HFI_MODE_PORT_SETTINGS_CHANGE;
 	if (inst->codec == MSM_VIDC_H264) {
-		subscribe_psc_size = core->platform->data.psc_avc_tbl_size;
-		psc = core->platform->data.psc_avc_tbl;
+		subscribe_psc_size = ARRAY_SIZE(msm_vdec_subscribe_for_psc_avc);
+		psc = msm_vdec_subscribe_for_psc_avc;
 	} else if (inst->codec == MSM_VIDC_HEVC || inst->codec == MSM_VIDC_HEIC) {
-		subscribe_psc_size = core->platform->data.psc_hevc_tbl_size;
-		psc = core->platform->data.psc_hevc_tbl;
+		subscribe_psc_size = ARRAY_SIZE(msm_vdec_subscribe_for_psc_hevc);
+		psc = msm_vdec_subscribe_for_psc_hevc;
 	} else if (inst->codec == MSM_VIDC_VP9) {
-		subscribe_psc_size = core->platform->data.psc_vp9_tbl_size;
-		psc = core->platform->data.psc_vp9_tbl;
-	} else if (inst->codec == MSM_VIDC_AV1) {
-		subscribe_psc_size = core->platform->data.psc_av1_tbl_size;
-		psc = core->platform->data.psc_av1_tbl;
+		subscribe_psc_size = ARRAY_SIZE(msm_vdec_subscribe_for_psc_vp9);
+		psc = msm_vdec_subscribe_for_psc_vp9;
 	} else {
 		i_vpr_e(inst, "%s: unsupported codec: %d\n", __func__, inst->codec);
 		psc = NULL;
@@ -975,77 +1064,30 @@ static int msm_vdec_subscribe_property(struct msm_vidc_inst *inst,
 	u32 payload[32] = {0};
 	u32 i, count = 0;
 	bool allow = false;
-	struct msm_vidc_core *core;
-	u32 subscribe_prop_size;
-	const u32 *subcribe_prop;
 
-	core = inst->core;
+	if (!inst) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return -EINVAL;
+	}
 	i_vpr_h(inst, "%s()\n", __func__);
 
 	payload[0] = HFI_MODE_PROPERTY;
 
 	if (port == INPUT_PORT) {
-		if (inst->codec == MSM_VIDC_H264) {
-			subscribe_prop_size = core->platform->data.dec_input_prop_size_avc;
-			subcribe_prop = core->platform->data.dec_input_prop_avc;
-		} else if (inst->codec == MSM_VIDC_HEVC || inst->codec == MSM_VIDC_HEIC) {
-			subscribe_prop_size = core->platform->data.dec_input_prop_size_hevc;
-			subcribe_prop = core->platform->data.dec_input_prop_hevc;
-		} else if (inst->codec == MSM_VIDC_VP9) {
-			subscribe_prop_size = core->platform->data.dec_input_prop_size_vp9;
-			subcribe_prop = core->platform->data.dec_input_prop_vp9;
-		} else if (inst->codec == MSM_VIDC_AV1) {
-			subscribe_prop_size = core->platform->data.dec_input_prop_size_av1;
-			subcribe_prop = core->platform->data.dec_input_prop_av1;
-		} else {
-			i_vpr_e(inst, "%s: unsupported codec: %d\n", __func__, inst->codec);
-			subcribe_prop = NULL;
-			return -EINVAL;
-		}
-
-		for (i = 0; i < subscribe_prop_size; i++) {
-			allow = msm_vidc_allow_property(inst,
-				subcribe_prop[i]);
-			if (allow) {
-				payload[count + 1] = subcribe_prop[i];
-				count++;
-			}
-
-			if (subcribe_prop[i] == HFI_PROP_DPB_LIST) {
-				inst->input_dpb_list_enabled = true;
-				i_vpr_h(inst, "%s: DPB_LIST suscribed on input port", __func__);
-			}
+		for (i = 0; i < ARRAY_SIZE(msm_vdec_input_subscribe_for_properties); i++) {
+			payload[count + 1] = msm_vdec_input_subscribe_for_properties[i];
+			count++;
 		}
 	} else if (port == OUTPUT_PORT) {
-		if (inst->codec == MSM_VIDC_H264) {
-			subscribe_prop_size = core->platform->data.dec_output_prop_size_avc;
-			subcribe_prop = core->platform->data.dec_output_prop_avc;
-		} else if (inst->codec == MSM_VIDC_HEVC || inst->codec == MSM_VIDC_HEIC) {
-			subscribe_prop_size = core->platform->data.dec_output_prop_size_hevc;
-			subcribe_prop = core->platform->data.dec_output_prop_hevc;
-		} else if (inst->codec == MSM_VIDC_VP9) {
-			subscribe_prop_size = core->platform->data.dec_output_prop_size_vp9;
-			subcribe_prop = core->platform->data.dec_output_prop_vp9;
-		} else if (inst->codec == MSM_VIDC_AV1) {
-			subscribe_prop_size = core->platform->data.dec_output_prop_size_av1;
-			subcribe_prop = core->platform->data.dec_output_prop_av1;
-		} else {
-			i_vpr_e(inst, "%s: unsupported codec: %d\n", __func__, inst->codec);
-			subcribe_prop = NULL;
-			return -EINVAL;
-		}
-		for (i = 0; i < subscribe_prop_size; i++) {
+		for (i = 0; i < ARRAY_SIZE(msm_vdec_output_subscribe_for_properties); i++) {
 			allow = msm_vidc_allow_property(inst,
-				subcribe_prop[i]);
+				msm_vdec_output_subscribe_for_properties[i]);
 			if (allow) {
-				payload[count + 1] = subcribe_prop[i];
+				payload[count + 1] = msm_vdec_output_subscribe_for_properties[i];
 				count++;
 			}
-
-			if (subcribe_prop[i] == HFI_PROP_DPB_LIST) {
-				inst->output_dpb_list_enabled = true;
-				i_vpr_h(inst, "%s: DPB_LIST suscribed on output port", __func__);
-			}
+			msm_vidc_update_property_cap(inst,
+				msm_vdec_output_subscribe_for_properties[i], allow);
 		}
 	} else {
 		i_vpr_e(inst, "%s: invalid port: %d\n", __func__, port);
@@ -1064,43 +1106,76 @@ static int msm_vdec_subscribe_property(struct msm_vidc_inst *inst,
 	return rc;
 }
 
-int msm_vdec_subscribe_metadata(struct msm_vidc_inst *inst,
+static int msm_vdec_subscribe_metadata(struct msm_vidc_inst *inst,
 	enum msm_vidc_port_type port)
 {
 	int rc = 0;
 	u32 payload[32] = {0};
 	u32 i, count = 0;
+	struct msm_vidc_inst_capability *capability;
+	const u32 metadata_input_list[] = {
+		META_OUTBUF_FENCE,
+		/*
+		 * when fence enabled, client needs output buffer_tag
+		 * in input metadata buffer done.
+		 */
+		META_BUF_TAG,
+		META_PICTURE_TYPE,
+	};
+	const u32 metadata_output_list[] = {
+		META_DPB_MISR,
+		META_OPB_MISR,
+		META_INTERLACE,
+		META_TIMESTAMP,
+		META_CONCEALED_MB_CNT,
+		META_HIST_INFO,
+		META_SEI_MASTERING_DISP,
+		META_SEI_CLL,
+		META_HDR10PLUS,
+		/*
+		 * client needs input buffer tag in output metadata buffer done.
+		 */
+		META_BUF_TAG,
+		META_DPB_TAG_LIST,
+		META_SUBFRAME_OUTPUT,
+		META_DEC_QP_METADATA,
+		META_MAX_NUM_REORDER_FRAMES,
+	};
 
-	i_vpr_h(inst, "%s() port %d\n", __func__, port);
+	if (!inst || !inst->capabilities) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return -EINVAL;
+	}
+	i_vpr_h(inst, "%s()\n", __func__);
 
+	capability = inst->capabilities;
 	payload[0] = HFI_MODE_METADATA;
+	/*
+	 * TODO
+	 * Currently I/P port Meta data subscription is required only when
+	 * SW fence enable case, so suppose if any new use-case needs I/P
+	 * port Meta data subscription then need to remove below check.
+	 */
+	if (port == INPUT_PORT && !is_outbuf_fence_enabled(inst)) {
+		i_vpr_l(inst, "%s: I/P port meta-data subscription not allowed!", __func__);
+		return rc;
+	}
+
 	if (port == INPUT_PORT) {
-		for (i = INST_CAP_NONE + 1; i < INST_CAP_MAX; i++) {
-			if (is_meta_rx_inp_enabled(inst, i) &&
-				msm_vidc_allow_metadata_subscription(
-					inst, i, port)) {
-				if (count + 1 >= sizeof(payload) / sizeof(u32)) {
-					i_vpr_e(inst,
-						"%s: input metadatas (%d) exceeded limit (%d)\n",
-						__func__, count, sizeof(payload) / sizeof(u32));
-					return -EINVAL;
-				}
-				payload[count + 1] = inst->capabilities[i].hfi_id;
+		for (i = 0; i < ARRAY_SIZE(metadata_input_list); i++) {
+			if (capability->cap[metadata_input_list[i]].value &&
+				msm_vidc_allow_metadata(inst, metadata_input_list[i])) {
+				payload[count + 1] =
+					capability->cap[metadata_input_list[i]].hfi_id;
 				count++;
 			}
 		}
 	} else if (port == OUTPUT_PORT) {
-		for (i = INST_CAP_NONE + 1; i < INST_CAP_MAX; i++) {
-			if (is_meta_rx_out_enabled(inst, i) &&
-				msm_vidc_allow_metadata_subscription(
-					inst, i, port)) {
-				if (count + 1 >= sizeof(payload) / sizeof(u32)) {
-					i_vpr_e(inst,
-						"%s: input metadatas (%d) exceeded limit (%d)\n",
-						__func__, count, sizeof(payload) / sizeof(u32));
-					return -EINVAL;
-				}
-				payload[count + 1] = inst->capabilities[i].hfi_id;
+		for (i = 0; i < ARRAY_SIZE(metadata_output_list); i++) {
+			if (capability->cap[metadata_output_list[i]].value &&
+				msm_vidc_allow_metadata(inst, metadata_output_list[i])) {
+				payload[count + 1] =
+					capability->cap[metadata_output_list[i]].hfi_id;
 				count++;
 			}
 		}
@@ -1127,36 +1202,37 @@ static int msm_vdec_set_delivery_mode_metadata(struct msm_vidc_inst *inst,
 	int rc = 0;
 	u32 payload[32] = {0};
 	u32 i, count = 0;
+	struct msm_vidc_inst_capability *capability;
+	const u32 metadata_input_list[] = {
+		META_BUF_TAG,
+	};
+	const u32 metadata_output_list[] = {
+		META_OUTPUT_BUF_TAG,
+	};
 
+	if (!inst || !inst->capabilities) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return -EINVAL;
+	}
 	i_vpr_h(inst, "%s()\n", __func__);
 
+	capability = inst->capabilities;
 	payload[0] = HFI_MODE_METADATA;
 
 	if (port == INPUT_PORT) {
-		for (i = INST_CAP_NONE + 1; i < INST_CAP_MAX; i++) {
-			if (is_meta_tx_inp_enabled(inst, i)) {
-				if (count + 1 >= sizeof(payload) / sizeof(u32)) {
-					i_vpr_e(inst,
-						"%s: input metadatas (%d) exceeded limit (%d)\n",
-						__func__, count, sizeof(payload) / sizeof(u32));
-					return -EINVAL;
-				}
-				payload[count + 1] = inst->capabilities[i].hfi_id;
+		for (i = 0; i < ARRAY_SIZE(metadata_input_list); i++) {
+			if (capability->cap[metadata_input_list[i]].value) {
+				payload[count + 1] =
+					capability->cap[metadata_input_list[i]].hfi_id;
 				count++;
 			}
 		}
 	} else if (port == OUTPUT_PORT) {
-		for (i = INST_CAP_NONE + 1; i < INST_CAP_MAX; i++) {
-			if (is_meta_tx_out_enabled(inst, i)  &&
-				msm_vidc_allow_metadata_delivery(
-					inst, i, port)) {
-				if (count + 1 >= sizeof(payload) / sizeof(u32)) {
-					i_vpr_e(inst,
-						"%s: input metadatas (%d) exceeded limit (%d)\n",
-						__func__, count, sizeof(payload) / sizeof(u32));
-					return -EINVAL;
-				}
-				payload[count + 1] = inst->capabilities[i].hfi_id;
+		for (i = 0; i < ARRAY_SIZE(metadata_output_list); i++) {
+			if (capability->cap[metadata_output_list[i]].value  &&
+				msm_vidc_allow_metadata(inst, metadata_output_list[i])) {
+				payload[count + 1] =
+					capability->cap[metadata_output_list[i]].hfi_id;
 				count++;
 			}
 		}
@@ -1183,43 +1259,34 @@ static int msm_vdec_set_delivery_mode_property(struct msm_vidc_inst *inst,
 	int rc = 0;
 	u32 payload[32] = {0};
 	u32 i, count = 0;
-	static const u32 property_output_list[] = {
+	struct msm_vidc_inst_capability *capability;
+	const u32 property_output_list[] = {
 		META_OUTBUF_FENCE,
 	};
-	static const u32 property_input_list[] = {};
+	const u32 property_input_list[] = {};
 
-	i_vpr_h(inst, "%s() port %d\n", __func__, port);
+	if (!inst || !inst->capabilities) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return -EINVAL;
+	}
+	i_vpr_h(inst, "%s()\n", __func__);
 
+	capability = inst->capabilities;
 	payload[0] = HFI_MODE_PROPERTY;
 
 	if (port == INPUT_PORT) {
 		for (i = 0; i < ARRAY_SIZE(property_input_list); i++) {
-			if (inst->capabilities[property_input_list[i]].value) {
+			if (capability->cap[property_input_list[i]].value) {
 				payload[count + 1] =
-					inst->capabilities[property_input_list[i]].hfi_id;
+					capability->cap[property_input_list[i]].hfi_id;
 				count++;
 			}
 		}
 	} else if (port == OUTPUT_PORT) {
 		for (i = 0; i < ARRAY_SIZE(property_output_list); i++) {
-			if (property_output_list[i] == META_OUTBUF_FENCE) {
-				if (is_meta_rx_inp_enabled(inst,
-					META_OUTBUF_FENCE)) {
-					/*
-					 * if output buffer fence enabled via
-					 * META_OUTBUF_FENCE, then driver will send
-					 * fence id via HFI_PROP_FENCE to firmware.
-					 * So enable HFI_PROP_FENCE property as
-					 * delivery mode property.
-					 */
-					payload[++count] =
-						inst->capabilities[property_output_list[i]].hfi_id;
-				}
-				continue;
-			}
-			if (inst->capabilities[property_output_list[i]].value) {
+			if (capability->cap[property_output_list[i]].value) {
 				payload[count + 1] =
-					inst->capabilities[property_output_list[i]].hfi_id;
+					capability->cap[property_output_list[i]].hfi_id;
 				count++;
 			}
 		}
@@ -1240,6 +1307,26 @@ static int msm_vdec_set_delivery_mode_property(struct msm_vidc_inst *inst,
 	return rc;
 }
 
+static int msm_vdec_session_resume(struct msm_vidc_inst *inst,
+	enum msm_vidc_port_type port)
+{
+	int rc = 0;
+
+	msm_vidc_scale_power(inst, true);
+
+	i_vpr_h(inst, "%s()\n", __func__);
+	rc = venus_hfi_session_command(inst,
+			HFI_CMD_RESUME,
+			port,
+			HFI_PAYLOAD_NONE,
+			NULL,
+			0);
+	if (rc)
+		return rc;
+
+	return rc;
+}
+
 int msm_vdec_init_input_subcr_params(struct msm_vidc_inst *inst)
 {
 	struct msm_vidc_subscription_params *subsc_params;
@@ -1249,6 +1336,10 @@ int msm_vdec_init_input_subcr_params(struct msm_vidc_inst *inst)
 	u32 colour_description_present_flag = 0;
 	u32 video_signal_type_present_flag = 0;
 
+	if (!inst || !inst->capabilities) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return -EINVAL;
+	}
 	subsc_params = &inst->subcr_params[INPUT_PORT];
 
 	subsc_params->bitstream_resolution =
@@ -1285,41 +1376,18 @@ int msm_vdec_init_input_subcr_params(struct msm_vidc_inst *inst)
 		((video_format << 26) & 0x1C000000) |
 		((video_signal_type_present_flag << 29) & 0x20000000);
 
-	subsc_params->profile = inst->capabilities[PROFILE].value;
-	subsc_params->level = inst->capabilities[LEVEL].value;
-	subsc_params->tier = inst->capabilities[HEVC_TIER].value;
-	subsc_params->pic_order_cnt = inst->capabilities[POC].value;
-	subsc_params->max_num_reorder_frames = inst->capabilities[MAX_NUM_REORDER_FRAMES].value;
-	subsc_params->bit_depth = inst->capabilities[BIT_DEPTH].value;
-	if (inst->capabilities[CODED_FRAMES].value ==
+	subsc_params->profile = inst->capabilities->cap[PROFILE].value;
+	subsc_params->level = inst->capabilities->cap[LEVEL].value;
+	subsc_params->tier = inst->capabilities->cap[HEVC_TIER].value;
+	subsc_params->pic_order_cnt = inst->capabilities->cap[POC].value;
+	subsc_params->bit_depth = inst->capabilities->cap[BIT_DEPTH].value;
+	if (inst->capabilities->cap[CODED_FRAMES].value ==
 			CODED_FRAMES_PROGRESSIVE)
 		subsc_params->coded_frames = HFI_BITMASK_FRAME_MBS_ONLY_FLAG;
 	else
 		subsc_params->coded_frames = 0;
 
 	return 0;
-}
-
-int msm_vdec_set_num_comv(struct msm_vidc_inst *inst)
-{
-	int rc = 0;
-	u32 num_comv = 0;
-
-	num_comv = inst->capabilities[NUM_COMV].value;
-	i_vpr_h(inst, "%s: num COMV: %d", __func__, num_comv);
-	rc = venus_hfi_session_property(inst,
-			HFI_PROP_COMV_BUFFER_COUNT,
-			HFI_HOST_FLAGS_NONE,
-			get_hfi_port(inst, INPUT_PORT),
-			HFI_PAYLOAD_U32,
-			&num_comv,
-			sizeof(u32));
-	if (rc) {
-		i_vpr_e(inst, "%s: set property failed\n", __func__);
-		return rc;
-	}
-
-	return rc;
 }
 
 static int msm_vdec_read_input_subcr_params(struct msm_vidc_inst *inst)
@@ -1331,8 +1399,12 @@ static int msm_vdec_read_input_subcr_params(struct msm_vidc_inst *inst)
 	u32 full_range = 0;
 	u32 colour_description_present_flag = 0;
 	u32 video_signal_type_present_flag = 0;
-	enum msm_vidc_colorformat_type output_fmt;
+	u32 bit_depth;
 
+	if (!inst || !inst->core || !inst->capabilities) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return -EINVAL;
+	}
 	core = inst->core;
 
 	subsc_params = inst->subcr_params[INPUT_PORT];
@@ -1344,15 +1416,13 @@ static int msm_vdec_read_input_subcr_params(struct msm_vidc_inst *inst)
 	inst->fmts[INPUT_PORT].fmt.pix_mp.width = width;
 	inst->fmts[INPUT_PORT].fmt.pix_mp.height = height;
 
-	output_fmt = v4l2_colorformat_to_driver(inst,
-		inst->fmts[OUTPUT_PORT].fmt.pix_mp.pixelformat, __func__);
-
-	inst->fmts[OUTPUT_PORT].fmt.pix_mp.width = video_y_stride_pix(
-		output_fmt, width);
-	inst->fmts[OUTPUT_PORT].fmt.pix_mp.height = video_y_scanlines(
-		output_fmt, height);
+	inst->fmts[OUTPUT_PORT].fmt.pix_mp.width = VIDEO_Y_STRIDE_PIX(
+		inst->fmts[OUTPUT_PORT].fmt.pix_mp.pixelformat, width);
+	inst->fmts[OUTPUT_PORT].fmt.pix_mp.height = VIDEO_Y_SCANLINES(
+		inst->fmts[OUTPUT_PORT].fmt.pix_mp.pixelformat, height);
 	inst->fmts[OUTPUT_PORT].fmt.pix_mp.plane_fmt[0].bytesperline =
-		video_y_stride_bytes(output_fmt, width);
+		VIDEO_Y_STRIDE_BYTES(
+		inst->fmts[OUTPUT_PORT].fmt.pix_mp.pixelformat, width);
 	inst->fmts[OUTPUT_PORT].fmt.pix_mp.plane_fmt[0].sizeimage =
 		call_session_op(core, buffer_size, inst, MSM_VIDC_BUF_OUTPUT);
 	//inst->buffers.output.size = inst->fmts[OUTPUT_PORT].fmt.pix_mp.plane_fmt[0].sizeimage;
@@ -1393,57 +1463,49 @@ static int msm_vdec_read_input_subcr_params(struct msm_vidc_inst *inst)
 			__func__);
 	}
 
-	/* align input port color info with output port */
-	inst->fmts[INPUT_PORT].fmt.pix_mp.colorspace =
-		inst->fmts[OUTPUT_PORT].fmt.pix_mp.colorspace;
-	inst->fmts[INPUT_PORT].fmt.pix_mp.xfer_func =
-		inst->fmts[OUTPUT_PORT].fmt.pix_mp.xfer_func;
-	inst->fmts[INPUT_PORT].fmt.pix_mp.ycbcr_enc =
-		inst->fmts[OUTPUT_PORT].fmt.pix_mp.ycbcr_enc;
-	inst->fmts[INPUT_PORT].fmt.pix_mp.quantization =
-		inst->fmts[OUTPUT_PORT].fmt.pix_mp.quantization;
-
+	inst->buffers.output.min_count = subsc_params.fw_min_count;
+	inst->buffers.output.extra_count = call_session_op(core,
+		extra_count, inst, MSM_VIDC_BUF_OUTPUT);
+	if (is_thumbnail_session(inst) && inst->codec != MSM_VIDC_VP9) {
+		if (inst->buffers.output.min_count != 1) {
+			i_vpr_e(inst, "%s: invalid min count %d in thumbnail case\n",
+				__func__, inst->buffers.output.min_count);
+			msm_vidc_change_inst_state(inst, MSM_VIDC_ERROR, __func__);
+		}
+	}
 	inst->crop.top = subsc_params.crop_offsets[0] & 0xFFFF;
 	inst->crop.left = (subsc_params.crop_offsets[0] >> 16) & 0xFFFF;
 	inst->crop.height = inst->fmts[INPUT_PORT].fmt.pix_mp.height -
-		(subsc_params.crop_offsets[1] & 0xFFFF) - inst->crop.top;
+		(subsc_params.crop_offsets[1] & 0xFFFF);
 	inst->crop.width = inst->fmts[INPUT_PORT].fmt.pix_mp.width -
-		((subsc_params.crop_offsets[1] >> 16) & 0xFFFF) - inst->crop.left;
+		((subsc_params.crop_offsets[1] >> 16) & 0xFFFF);
 
 	msm_vidc_update_cap_value(inst, PROFILE, subsc_params.profile, __func__);
 	msm_vidc_update_cap_value(inst, LEVEL, subsc_params.level, __func__);
 	msm_vidc_update_cap_value(inst, HEVC_TIER, subsc_params.tier, __func__);
 	msm_vidc_update_cap_value(inst, POC, subsc_params.pic_order_cnt, __func__);
-	msm_vidc_update_cap_value(inst, MAX_NUM_REORDER_FRAMES,
-		subsc_params.max_num_reorder_frames, __func__);
-	if (subsc_params.bit_depth == BIT_DEPTH_8)
-		msm_vidc_update_cap_value(inst, BIT_DEPTH, BIT_DEPTH_8, __func__);
-	else
-		msm_vidc_update_cap_value(inst, BIT_DEPTH, BIT_DEPTH_10, __func__);
+
+	bit_depth = (subsc_params.bit_depth == BIT_DEPTH_8) ?
+		BIT_DEPTH_8 : BIT_DEPTH_10;
+
+	if (bit_depth < inst->capabilities->cap[BIT_DEPTH].min ||
+		bit_depth > inst->capabilities->cap[BIT_DEPTH].max) {
+		i_vpr_e(inst, "%s: invalid bit_depth %d\n",
+			__func__, bit_depth);
+		return -EINVAL;
+	}
+	msm_vidc_update_cap_value(inst, BIT_DEPTH, bit_depth, __func__);
+
 	if (subsc_params.coded_frames & HFI_BITMASK_FRAME_MBS_ONLY_FLAG)
 		msm_vidc_update_cap_value(inst, CODED_FRAMES, CODED_FRAMES_PROGRESSIVE, __func__);
 	else
 		msm_vidc_update_cap_value(inst, CODED_FRAMES, CODED_FRAMES_INTERLACE, __func__);
-	if (inst->codec == MSM_VIDC_AV1) {
-		msm_vidc_update_cap_value(inst, FILM_GRAIN,
-			subsc_params.av1_film_grain_present, __func__);
-		msm_vidc_update_cap_value(inst, SUPER_BLOCK,
-			subsc_params.av1_super_block_enabled, __func__);
-	}
 
-	inst->fw_min_count = subsc_params.fw_min_count;
-	inst->buffers.output.min_count = call_session_op(core,
-		min_count, inst, MSM_VIDC_BUF_OUTPUT);
-	inst->buffers.output.extra_count = call_session_op(core,
-		extra_count, inst, MSM_VIDC_BUF_OUTPUT);
-	inst->buffers.output_meta.min_count = inst->buffers.output.min_count;
-	inst->buffers.output_meta.extra_count = inst->buffers.output.extra_count;
-	if (is_thumbnail_session(inst) && inst->codec != MSM_VIDC_VP9) {
-		if (inst->buffers.output.min_count != 1) {
-			i_vpr_e(inst, "%s: invalid min count %d in thumbnail case\n",
-				__func__, inst->buffers.output.min_count);
-			msm_vidc_change_state(inst, MSM_VIDC_ERROR, __func__);
-		}
+	/* disable META_OUTBUF_FENCE if session is Interlace type */
+	if (inst->capabilities->cap[CODED_FRAMES].value ==
+		CODED_FRAMES_INTERLACE) {
+		msm_vidc_update_cap_value(inst, META_OUTBUF_FENCE,
+			V4L2_MPEG_MSM_VIDC_DISABLE, __func__);
 	}
 
 	return 0;
@@ -1454,7 +1516,7 @@ int msm_vdec_input_port_settings_change(struct msm_vidc_inst *inst)
 	u32 rc = 0;
 	struct v4l2_event event = {0};
 
-	if (!inst->bufq[INPUT_PORT].vb2q->streaming) {
+	if (!inst->vb2q[INPUT_PORT].streaming) {
 		i_vpr_e(inst, "%s: input port not streaming\n",
 			__func__);
 		return 0;
@@ -1466,19 +1528,53 @@ int msm_vdec_input_port_settings_change(struct msm_vidc_inst *inst)
 
 	event.type = V4L2_EVENT_SOURCE_CHANGE;
 	event.u.src_change.changes = V4L2_EVENT_SRC_CH_RESOLUTION;
-	v4l2_event_queue_fh(&inst->fh, &event);
+	v4l2_event_queue_fh(&inst->event_handler, &event);
+
+	rc = msm_vdec_get_input_internal_buffers(inst);
+	if (rc)
+		return rc;
+
+	rc = msm_vdec_release_input_internal_buffers(inst);
+	if (rc)
+		return rc;
+
+	rc = msm_vdec_create_input_internal_buffers(inst);
+	if (rc)
+		return rc;
+
+	rc = msm_vdec_queue_input_internal_buffers(inst);
+	if (rc)
+		return rc;
+
+	rc = msm_vidc_set_stage(inst, STAGE);
+	if (rc)
+		return rc;
+
+	rc = msm_vidc_set_pipe(inst, PIPE);
+	if (rc)
+		return rc;
+
+	rc = msm_vdec_session_resume(inst, INPUT_PORT);
+	if (rc)
+		return rc;
 
 	return rc;
 }
 
 int msm_vdec_output_port_settings_change(struct msm_vidc_inst *inst)
 {
+	//todo
 	return 0;
 }
 
 int msm_vdec_streamoff_input(struct msm_vidc_inst *inst)
 {
 	int rc = 0;
+
+	if (!inst || !inst->core) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return -EINVAL;
+	}
 
 	rc = msm_vidc_session_streamoff(inst, INPUT_PORT);
 	if (rc)
@@ -1491,8 +1587,13 @@ int msm_vdec_streamon_input(struct msm_vidc_inst *inst)
 {
 	int rc = 0;
 
+	if (!inst || !inst->core) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return -EINVAL;
+	}
+
 	if (is_input_meta_enabled(inst) &&
-		!inst->bufq[INPUT_META_PORT].vb2q->streaming) {
+		!inst->vb2q[INPUT_META_PORT].streaming) {
 		i_vpr_e(inst,
 			"%s: Meta port must be streamed on before data port\n",
 			__func__);
@@ -1503,7 +1604,7 @@ int msm_vdec_streamon_input(struct msm_vidc_inst *inst)
 	if (rc)
 		goto error;
 
-	rc = msm_vidc_set_v4l2_properties(inst);
+	rc = msm_vdec_set_input_properties(inst);
 	if (rc)
 		goto error;
 
@@ -1515,10 +1616,6 @@ int msm_vdec_streamon_input(struct msm_vidc_inst *inst)
 		goto error;
 	/* check for memory after all buffers calculation */
 	//rc = msm_vidc_check_memory_supported(inst);
-	if (rc)
-		goto error;
-
-	rc = msm_vdec_destroy_internal_buffers(inst, INPUT_PORT);
 	if (rc)
 		goto error;
 
@@ -1534,34 +1631,49 @@ int msm_vdec_streamon_input(struct msm_vidc_inst *inst)
 		rc = msm_vdec_subscribe_input_port_settings_change(
 			inst, INPUT_PORT);
 		if (rc)
-			goto error;
+			return rc;
 		inst->ipsc_properties_set = true;
+	}
+
+	/**
+	 * we need to start fw output port if ipsc / opsc / last flag discarded by driver
+	 * also set invalid crop for fw to raise another ipsc after streamon
+	 */
+	if (inst->psc_or_last_flag_discarded) {
+		i_vpr_e(inst, "%s: psc or last flag discarded adjustments\n", __func__);
+		rc = msm_vdec_subscribe_input_port_settings_change(inst, INPUT_PORT);
+		if (rc)
+			return rc;
+
+		memcpy(&inst->subcr_params[OUTPUT_PORT],
+				&inst->subcr_params[INPUT_PORT],
+				sizeof(inst->subcr_params[OUTPUT_PORT]));
+		rc = msm_vdec_subscribe_output_port_settings_change(inst, OUTPUT_PORT);
+		if (rc)
+			return rc;
+
+		/* resume output only if port is enabled */
+		if (inst->vb2q[OUTPUT_PORT].streaming) {
+			rc = msm_vdec_session_resume(inst, OUTPUT_PORT);
+			if (rc)
+				return rc;
+		}
+		inst->psc_or_last_flag_discarded = false;
 	}
 
 	rc = msm_vdec_subscribe_property(inst, INPUT_PORT);
 	if (rc)
-		goto error;
+		return rc;
 
 	rc = msm_vdec_subscribe_metadata(inst, INPUT_PORT);
 	if (rc)
-		goto error;
-
-	/*
-	 * Subscribe output metadatas in input port sequence as well so that
-	 * metadatas detected in bitstream before output port is started
-	 * are not missed.
-	 * Example: AV1 HDR metadata which can be part of
-	 * first ETB (sequence header OBU + metadata OBU)
-	 */
-	rc = msm_vdec_subscribe_metadata(inst, OUTPUT_PORT);
-	if (rc)
-		goto error;
+		return rc;
 
 	rc = msm_vdec_set_delivery_mode_metadata(inst, INPUT_PORT);
 	if (rc)
-		goto error;
+		return rc;
 
-	rc = msm_vidc_process_streamon_input(inst);
+	rc = msm_vidc_session_streamon(inst, INPUT_PORT);
 	if (rc)
 		goto error;
 
@@ -1577,6 +1689,7 @@ int msm_vdec_streamon_input(struct msm_vidc_inst *inst)
 
 error:
 	i_vpr_e(inst, "%s: failed\n", __func__);
+	msm_vdec_streamoff_input(inst);
 	return rc;
 }
 
@@ -1610,6 +1723,11 @@ int msm_vdec_streamoff_output(struct msm_vidc_inst *inst)
 {
 	int rc = 0;
 
+	if (!inst || !inst->core) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return -EINVAL;
+	}
+
 	/* cancel pending batch work */
 	cancel_batch_work(inst);
 	rc = msm_vidc_session_streamoff(inst, OUTPUT_PORT);
@@ -1619,11 +1737,10 @@ int msm_vdec_streamoff_output(struct msm_vidc_inst *inst)
 	return 0;
 }
 
-static int msm_vdec_subscribe_output_port_settings_change(struct msm_vidc_inst *inst,
+int msm_vdec_subscribe_output_port_settings_change(struct msm_vidc_inst *inst,
 	enum msm_vidc_port_type port)
 {
 	int rc = 0;
-	struct msm_vidc_core *core;
 	u32 payload[32] = {0};
 	u32 prop_type, payload_size, payload_type;
 	u32 i;
@@ -1631,23 +1748,22 @@ static int msm_vdec_subscribe_output_port_settings_change(struct msm_vidc_inst *
 	u32 subscribe_psc_size = 0;
 	const u32 *psc = NULL;
 
+	if (!inst) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return -EINVAL;
+	}
 	i_vpr_h(inst, "%s()\n", __func__);
-
-	core = inst->core;
 
 	payload[0] = HFI_MODE_PORT_SETTINGS_CHANGE;
 	if (inst->codec == MSM_VIDC_H264) {
-		subscribe_psc_size = core->platform->data.psc_avc_tbl_size;
-		psc = core->platform->data.psc_avc_tbl;
+		subscribe_psc_size = ARRAY_SIZE(msm_vdec_subscribe_for_psc_avc);
+		psc = msm_vdec_subscribe_for_psc_avc;
 	} else if (inst->codec == MSM_VIDC_HEVC || inst->codec == MSM_VIDC_HEIC) {
-		subscribe_psc_size = core->platform->data.psc_hevc_tbl_size;
-		psc = core->platform->data.psc_hevc_tbl;
+		subscribe_psc_size = ARRAY_SIZE(msm_vdec_subscribe_for_psc_hevc);
+		psc = msm_vdec_subscribe_for_psc_hevc;
 	} else if (inst->codec == MSM_VIDC_VP9) {
-		subscribe_psc_size = core->platform->data.psc_vp9_tbl_size;
-		psc = core->platform->data.psc_vp9_tbl;
-	} else if (inst->codec == MSM_VIDC_AV1) {
-		subscribe_psc_size = core->platform->data.psc_av1_tbl_size;
-		psc = core->platform->data.psc_av1_tbl;
+		subscribe_psc_size = ARRAY_SIZE(msm_vdec_subscribe_for_psc_vp9);
+		psc = msm_vdec_subscribe_for_psc_vp9;
 	} else {
 		i_vpr_e(inst, "%s: unsupported codec: %d\n", __func__, inst->codec);
 		psc = NULL;
@@ -1730,21 +1846,6 @@ static int msm_vdec_subscribe_output_port_settings_change(struct msm_vidc_inst *
 			payload_size = sizeof(u32);
 			payload_type = HFI_PAYLOAD_U32;
 			break;
-		case HFI_PROP_AV1_FILM_GRAIN_PRESENT:
-			payload[0] = subsc_params.av1_film_grain_present;
-			payload_size = sizeof(u32);
-			payload_type = HFI_PAYLOAD_U32;
-			break;
-		case HFI_PROP_AV1_SUPER_BLOCK_ENABLED:
-			payload[0] = subsc_params.av1_super_block_enabled;
-			payload_size = sizeof(u32);
-			payload_type = HFI_PAYLOAD_U32;
-			break;
-		case HFI_PROP_MAX_NUM_REORDER_FRAMES:
-			payload[0] = subsc_params.max_num_reorder_frames;
-			payload_size = sizeof(u32);
-			payload_type = HFI_PAYLOAD_U32;
-			break;
 		default:
 			i_vpr_e(inst, "%s: unknown property %#x\n", __func__,
 				prop_type);
@@ -1768,45 +1869,88 @@ static int msm_vdec_subscribe_output_port_settings_change(struct msm_vidc_inst *
 	return rc;
 }
 
+static int msm_vdec_update_max_map_output_count(struct msm_vidc_inst *inst)
+{
+	int rc = 0;
+	struct v4l2_format *f;
+	u32 width, height, count;
+
+	if (!inst) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return -EINVAL;
+	}
+
+	f = &inst->fmts[OUTPUT_PORT];
+	width = f->fmt.pix_mp.width;
+	height = f->fmt.pix_mp.height;
+
+	/*
+	 * adjust max map output count based on resolution
+	 * to enhance performance.
+	 * For 8K session: count = 20
+	 * For 4K session: count = 32
+	 * For 1080p session: count = 48
+	 * For all remaining sessions: count = 64
+	 */
+	if (res_is_greater_than(width, height, 4096, 2160))
+		count = 20;
+	else if (res_is_greater_than(width, height, 1920, 1080))
+		count = 32;
+	else if (res_is_greater_than(width, height, 1280, 720))
+		count = 48;
+	else
+		count = 64;
+
+	inst->max_map_output_count = count;
+	i_vpr_h(inst, "%s: count: %d\n", __func__, inst->max_map_output_count);
+
+	return rc;
+}
+
 int msm_vdec_streamon_output(struct msm_vidc_inst *inst)
 {
 	int rc = 0;
+	struct msm_vidc_inst_capability *capability;
+
+	if (!inst || !inst->core || !inst->capabilities) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return -EINVAL;
+	}
+	capability = inst->capabilities;
 
 	if (is_output_meta_enabled(inst) &&
-		!inst->bufq[OUTPUT_META_PORT].vb2q->streaming) {
+		!inst->vb2q[OUTPUT_META_PORT].streaming) {
 		i_vpr_e(inst,
 			"%s: Meta port must be streamed on before data port\n",
 			__func__);
 		return -EINVAL;
 	}
 
-	if (inst->capabilities[CODED_FRAMES].value == CODED_FRAMES_INTERLACE &&
-		!is_ubwc_colorformat(inst->capabilities[PIX_FMTS].value)) {
+	if (capability->cap[CODED_FRAMES].value == CODED_FRAMES_INTERLACE &&
+		is_ubwc_supported_platform(inst) &&
+		!is_ubwc_colorformat(capability->cap[PIX_FMTS].value)) {
 		i_vpr_e(inst,
-			"%s: interlace with non-ubwc color format is unsupported\n",
+			"%s: interlace with non-ubwc color format is unsupported for ubwc supported platforms\n",
 			__func__);
 		return -EINVAL;
 	}
 
 	rc = msm_vidc_check_session_supported(inst);
 	if (rc)
-		goto error;
+		return rc;
+
+	rc = msm_vdec_update_max_map_output_count(inst);
+	if (rc)
+		return rc;
 
 	rc = msm_vdec_set_output_properties(inst);
 	if (rc)
 		goto error;
 
-	if (is_meta_rx_inp_enabled(inst, META_OUTBUF_FENCE)) {
-		if (!msm_vdec_check_outbuf_fence_allowed(inst)) {
-			rc = -EINVAL;
-			goto error;
-		}
-	}
-
 	if (!inst->opsc_properties_set) {
 		memcpy(&inst->subcr_params[OUTPUT_PORT],
-				&inst->subcr_params[INPUT_PORT],
-				sizeof(inst->subcr_params[INPUT_PORT]));
+			   &inst->subcr_params[INPUT_PORT],
+			   sizeof(inst->subcr_params[INPUT_PORT]));
 		rc = msm_vdec_subscribe_output_port_settings_change(inst, OUTPUT_PORT);
 		if (rc)
 			goto error;
@@ -1815,7 +1959,7 @@ int msm_vdec_streamon_output(struct msm_vidc_inst *inst)
 
 	rc = msm_vdec_subscribe_property(inst, OUTPUT_PORT);
 	if (rc)
-		goto error;
+		return rc;
 
 	rc = msm_vdec_subscribe_metadata(inst, OUTPUT_PORT);
 	if (rc)
@@ -1823,17 +1967,13 @@ int msm_vdec_streamon_output(struct msm_vidc_inst *inst)
 
 	rc = msm_vdec_set_delivery_mode_property(inst, OUTPUT_PORT);
 	if (rc)
-		goto error;
+		return rc;
 
 	rc = msm_vdec_set_delivery_mode_metadata(inst, OUTPUT_PORT);
 	if (rc)
-		goto error;
+		return rc;
 
 	rc = msm_vdec_get_output_internal_buffers(inst);
-	if (rc)
-		goto error;
-
-	rc = msm_vdec_destroy_internal_buffers(inst, OUTPUT_PORT);
 	if (rc)
 		goto error;
 
@@ -1841,7 +1981,7 @@ int msm_vdec_streamon_output(struct msm_vidc_inst *inst)
 	if (rc)
 		goto error;
 
-	rc = msm_vidc_process_streamon_output(inst);
+	rc = msm_vidc_session_streamon(inst, OUTPUT_PORT);
 	if (rc)
 		goto error;
 
@@ -1862,8 +2002,17 @@ static inline enum msm_vidc_allow msm_vdec_allow_queue_deferred_buffers(
 {
 	int count;
 
+	if (!inst) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return MSM_VIDC_DISALLOW;
+	}
+
 	/* do not defer buffers initially to avoid latency issues */
 	if (inst->power.buffer_counter <= SKIP_BATCH_WINDOW)
+		return MSM_VIDC_ALLOW;
+
+	/* do not defer, if client waiting for last flag FBD */
+	if (inst->state != MSM_VIDC_START)
 		return MSM_VIDC_ALLOW;
 
 	/* defer qbuf, if pending buffers count less than batch size */
@@ -1877,11 +2026,11 @@ static inline enum msm_vidc_allow msm_vdec_allow_queue_deferred_buffers(
 static int msm_vdec_qbuf_batch(struct msm_vidc_inst *inst,
 	struct vb2_buffer *vb2)
 {
-	struct msm_vidc_buffer *buf = NULL;
+	struct msm_vidc_buffer *buf;
 	enum msm_vidc_allow allow;
 	int rc;
 
-	if (!inst->decode_batch.size) {
+	if (!inst || !vb2 || !inst->decode_batch.size) {
 		d_vpr_e("%s: invalid params\n", __func__);
 		return -EINVAL;
 	}
@@ -1890,8 +2039,11 @@ static int msm_vdec_qbuf_batch(struct msm_vidc_inst *inst,
 	if (!buf)
 		return -EINVAL;
 
-	if (is_state(inst, MSM_VIDC_OPEN) ||
-		is_state(inst, MSM_VIDC_INPUT_STREAMING)) {
+	allow = msm_vidc_allow_qbuf(inst, vb2->type);
+	if (allow == MSM_VIDC_DISALLOW) {
+		i_vpr_e(inst, "%s: qbuf not allowed\n", __func__);
+		return -EINVAL;
+	} else if (allow == MSM_VIDC_DEFER) {
 		print_vidc_buffer(VIDC_LOW, "low ", "qbuf deferred", inst, buf);
 		return 0;
 	}
@@ -1914,53 +2066,30 @@ static int msm_vdec_qbuf_batch(struct msm_vidc_inst *inst,
 	return rc;
 }
 
-static int msm_vdec_release_eligible_buffers(struct msm_vidc_inst *inst)
-{
-	int rc = 0;
-	struct msm_vidc_buffer *ro_buf;
-
-	list_for_each_entry(ro_buf, &inst->buffers.read_only.list, list) {
-		/* release only release eligible read-only buffers */
-		if (!(ro_buf->attr & MSM_VIDC_ATTR_RELEASE_ELIGIBLE))
-			continue;
-		/* skip releasing buffers for which release cmd was already sent */
-		if (ro_buf->attr & MSM_VIDC_ATTR_PENDING_RELEASE)
-			continue;
-		rc = venus_hfi_release_buffer(inst, ro_buf);
-		if (rc)
-			return rc;
-		ro_buf->attr |= MSM_VIDC_ATTR_PENDING_RELEASE;
-		ro_buf->attr &= ~MSM_VIDC_ATTR_RELEASE_ELIGIBLE;
-		print_vidc_buffer(VIDC_LOW, "low ", "release buf", inst, ro_buf);
-	}
-
-	return rc;
-}
-
 static int msm_vdec_release_nonref_buffers(struct msm_vidc_inst *inst)
 {
 	int rc = 0;
 	u32 fw_ro_count = 0, nonref_ro_count = 0;
-	struct msm_vidc_buffer *ro_buf;
+	struct msm_vidc_buffer *ro_buf, *rel_buf, *dummy;
 	int i = 0;
 	bool found = false;
 
-	/* count read_only buffers which are not pending release in read_only list */
-	list_for_each_entry(ro_buf, &inst->buffers.read_only.list, list) {
-		if (!(ro_buf->attr & MSM_VIDC_ATTR_READ_ONLY))
-			continue;
-		if (ro_buf->attr & MSM_VIDC_ATTR_PENDING_RELEASE)
-			continue;
-		fw_ro_count++;
+	if (!inst) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return -EINVAL;
 	}
+
+	/* count num buffers in read_only list */
+	list_for_each_entry(ro_buf, &inst->buffers.read_only.list, list)
+		fw_ro_count++;
 
 	if (fw_ro_count <= MAX_DPB_COUNT)
 		return 0;
 
 	/*
-	 * Mark those read only buffers present in read_only list as
-	 * non-reference if that buffer is not part of dpb_list_payload.
-	 * count such non-ref read only buffers as nonref_ro_count.
+	 * Mark those buffers present in read_only list as non-reference
+	 * if that buffer is not part of dpb_list_payload
+	 * count such non-ref read only buffers as nonref_ro_count
 	 * dpb_list_payload details:
 	 * payload[0-1]           : 64 bits base_address of DPB-1
 	 * payload[2]             : 32 bits addr_offset  of DPB-1
@@ -1968,35 +2097,6 @@ static int msm_vdec_release_nonref_buffers(struct msm_vidc_inst *inst)
 	 */
 	list_for_each_entry(ro_buf, &inst->buffers.read_only.list, list) {
 		found = false;
-		if (!(ro_buf->attr & MSM_VIDC_ATTR_READ_ONLY))
-			continue;
-		if (ro_buf->attr & MSM_VIDC_ATTR_PENDING_RELEASE)
-			continue;
-		for (i = 0; (i + 3) < MAX_DPB_LIST_ARRAY_SIZE; i = i + 4) {
-			if (ro_buf->device_addr == inst->dpb_list_payload[i] &&
-				ro_buf->data_offset == inst->dpb_list_payload[i + 3]) {
-				found = true;
-				break;
-			}
-		}
-		if (!found)
-			nonref_ro_count++;
-	}
-
-
-	if (nonref_ro_count <= inst->buffers.output.min_count)
-		return 0;
-
-	i_vpr_l(inst, "%s: fw ro buf count %d, non-ref ro count %d\n",
-		__func__, fw_ro_count, nonref_ro_count);
-
-	/* release the eligible buffers as per above condition */
-	list_for_each_entry(ro_buf, &inst->buffers.read_only.list, list) {
-		found = false;
-		if (!(ro_buf->attr & MSM_VIDC_ATTR_READ_ONLY))
-			continue;
-		if (ro_buf->attr & MSM_VIDC_ATTR_PENDING_RELEASE)
-			continue;
 		for (i = 0; (i + 3) < MAX_DPB_LIST_ARRAY_SIZE; i = i + 4) {
 			if (ro_buf->device_addr == inst->dpb_list_payload[i] &&
 				ro_buf->data_offset == inst->dpb_list_payload[i + 3]) {
@@ -2005,14 +2105,148 @@ static int msm_vdec_release_nonref_buffers(struct msm_vidc_inst *inst)
 			}
 		}
 		if (!found) {
-			ro_buf->attr |= MSM_VIDC_ATTR_PENDING_RELEASE;
-			print_vidc_buffer(VIDC_LOW, "low ", "release buf", inst, ro_buf);
-			rc = venus_hfi_release_buffer(inst, ro_buf);
+			ro_buf->attr &= ~MSM_VIDC_ATTR_READ_ONLY;
+			nonref_ro_count++;
+		}
+	}
+
+	if (nonref_ro_count <= inst->buffers.output.min_count)
+		return 0;
+
+	i_vpr_l(inst, "%s: fw ro buf count %d, non-ref ro count %d\n",
+		__func__, fw_ro_count, nonref_ro_count);
+	/*
+	 * move non-ref read only buffers from read_only list to
+	 * release list
+	 */
+	list_for_each_entry_safe(ro_buf, dummy, &inst->buffers.read_only.list, list) {
+		if (!(ro_buf->attr & MSM_VIDC_ATTR_READ_ONLY)) {
+			list_del(&ro_buf->list);
+			INIT_LIST_HEAD(&ro_buf->list);
+			list_add_tail(&ro_buf->list, &inst->buffers.release.list);
+		}
+	}
+
+	/* send release flag along with read only flag for release list bufs*/
+	list_for_each_entry(rel_buf, &inst->buffers.release.list, list) {
+		/* do not release already pending release buffers */
+		if (rel_buf->attr & MSM_VIDC_ATTR_PENDING_RELEASE)
+			continue;
+
+		/* fw needs RO flag for FTB release buffer */
+		rel_buf->attr |= MSM_VIDC_ATTR_READ_ONLY;
+		print_vidc_buffer(VIDC_LOW, "low ", "release buf", inst, rel_buf);
+		rc = venus_hfi_release_buffer(inst, rel_buf);
+		if (rc)
+			return rc;
+
+		/* mark pending release */
+		rel_buf->attr |= MSM_VIDC_ATTR_PENDING_RELEASE;
+	}
+
+	return rc;
+}
+
+int msm_vdec_handle_release_buffer(struct msm_vidc_inst *inst,
+	struct msm_vidc_buffer *buf)
+{
+	int rc = 0;
+
+	if (!inst || !buf) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return -EINVAL;
+	}
+	/**
+	 * RO & release list doesnot take dma ref_count using dma_buf_get().
+	 * Dmabuf ptr willbe obsolete when its last ref was last.
+	 * Use direct api to print logs instead of calling print_vidc_buffer()
+	 * api, which will attempt to dereferrence dmabuf ptr.
+	 */
+	i_vpr_l(inst,
+		"release done: %s: idx %2d fd %3d off %d daddr %#llx size %8d filled %8d flags %#x ts %8lld attr %#x counts(etb ebd ftb fbd) %4llu %4llu %4llu %4llu\n",
+		buf_name(buf->type),
+		buf->index, buf->fd, buf->data_offset,
+		buf->device_addr, buf->buffer_size, buf->data_size,
+		buf->flags, buf->timestamp, buf->attr, inst->debug_count.etb,
+		inst->debug_count.ebd, inst->debug_count.ftb, inst->debug_count.fbd);
+	/* delete the buffer from release list */
+	list_del(&buf->list);
+	msm_memory_free(inst, buf);
+
+	return rc;
+}
+
+static bool is_valid_removable_buffer(struct msm_vidc_inst *inst,
+	struct msm_vidc_map *map)
+{
+	bool found = false;
+	struct msm_vidc_buffer *buf;
+
+	if (!inst || !map) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return -EINVAL;
+	}
+
+	if (map->refcount != 1)
+		return false;
+
+	list_for_each_entry(buf, &inst->buffers.read_only.list, list) {
+		if (map->device_addr == buf->device_addr) {
+			found = true;
+			break;
+		}
+	}
+
+	list_for_each_entry(buf, &inst->buffers.release.list, list) {
+		if (map->device_addr == buf->device_addr) {
+			found = true;
+			break;
+		}
+	}
+
+	if (!found)
+		return true;
+
+	return false;
+}
+
+static int msm_vidc_unmap_excessive_mappings(struct msm_vidc_inst *inst)
+{
+	int rc = 0;
+	struct msm_vidc_map *map, *temp;
+	u32 refcount_one_bufs_count = 0;
+
+	if (!inst) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return -EINVAL;
+	}
+
+	/*
+	 * count entries from map list which are not present in
+	 * read_only buffers list, not present in release list
+	 * and whose refcount is 1.these are excess mappings
+	 * present due to delayed unmap feature.
+	 */
+	list_for_each_entry(map, &inst->mappings.output.list, list) {
+		if (is_valid_removable_buffer(inst, map))
+			refcount_one_bufs_count++;
+	}
+
+	if (refcount_one_bufs_count <= inst->max_map_output_count)
+		return 0;
+
+	/* unmap these buffers as they are stale entries */
+	list_for_each_entry_safe(map, temp, &inst->mappings.output.list, list) {
+		if (is_valid_removable_buffer(inst, map)) {
+			i_vpr_l(inst,
+				"%s: type %11s, device_addr %#x, refcount %d, region %d\n",
+				__func__, buf_name(map->type), map->device_addr,
+				map->refcount, map->region);
+			rc = msm_vidc_put_delayed_unmap(inst, map);
 			if (rc)
 				return rc;
 		}
 	}
-
 	return rc;
 }
 
@@ -2020,14 +2254,22 @@ int msm_vdec_qbuf(struct msm_vidc_inst *inst, struct vb2_buffer *vb2)
 {
 	int rc = 0;
 
-	if (inst->adjust_priority) {
-		s32 priority = inst->capabilities[PRIORITY].value;
-
-		priority += inst->adjust_priority;
-		inst->adjust_priority = 0;
-		msm_vidc_update_cap_value(inst, PRIORITY, priority, __func__);
-		msm_vidc_set_session_priority(inst, PRIORITY);
+	if (!inst || !vb2 || !inst->capabilities) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return -EINVAL;
 	}
+
+	if (vb2->type == OUTPUT_MPLANE) {
+		if (inst->capabilities->cap[DPB_LIST].value) {
+			rc = msm_vdec_release_nonref_buffers(inst);
+			if (rc)
+				return rc;
+		}
+	}
+
+	if (inst->firmware_priority != (inst->priority_level +
+					inst->capabilities->cap[PRIORITY].value * 2))
+		msm_vidc_set_session_priority(inst, PRIORITY);
 
 	/* batch decoder output & meta buffer only */
 	if (inst->decode_batch.enable && vb2->type == OUTPUT_MPLANE)
@@ -2037,17 +2279,8 @@ int msm_vdec_qbuf(struct msm_vidc_inst *inst, struct vb2_buffer *vb2)
 	if (rc)
 		return rc;
 
-	/*
-	 * if DPB_LIST property is subscribed on output port, then
-	 * driver needs to hold at least MAX_BPB_COUNT of read only
-	 * buffers. So call msm_vdec_release_nonref_buffers() to handle
-	 * the same.
-	 */
 	if (vb2->type == OUTPUT_MPLANE) {
-		if (inst->input_dpb_list_enabled)
-			rc = msm_vdec_release_eligible_buffers(inst);
-		else if (inst->output_dpb_list_enabled)
-			rc = msm_vdec_release_nonref_buffers(inst);
+		rc = msm_vidc_unmap_excessive_mappings(inst);
 		if (rc)
 			return rc;
 	}
@@ -2060,6 +2293,11 @@ static int msm_vdec_alloc_and_queue_additional_dpb_buffers(struct msm_vidc_inst 
 	struct msm_vidc_buffers *buffers;
 	struct msm_vidc_buffer *buffer = NULL;
 	int i, cur_min_count = 0, rc = 0;
+
+	if (!inst) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return -EINVAL;
+	}
 
 	/* get latest min_count and size */
 	rc = msm_vidc_get_internal_buffers(inst, MSM_VIDC_BUF_DPB);
@@ -2096,83 +2334,86 @@ static int msm_vdec_alloc_and_queue_additional_dpb_buffers(struct msm_vidc_inst 
 	return 0;
 }
 
-int msm_vdec_stop_cmd(struct msm_vidc_inst *inst)
+int msm_vdec_process_cmd(struct msm_vidc_inst *inst, u32 cmd)
 {
 	int rc = 0;
+	enum msm_vidc_allow allow = MSM_VIDC_DISALLOW;
+	enum msm_vidc_port_type port;
+	struct msm_vidc_inst_capability *capability;
 
-	i_vpr_h(inst, "received cmd: drain\n");
-	rc = msm_vidc_process_drain(inst);
-	if (rc)
-		return rc;
+	if (!inst || !inst->core || !inst->capabilities) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return -EINVAL;
+	}
+	capability = inst->capabilities;
 
-	return rc;
-}
+	if (cmd == V4L2_DEC_CMD_STOP) {
+		i_vpr_h(inst, "received cmd: drain\n");
+		allow = msm_vidc_allow_stop(inst);
+		if (allow == MSM_VIDC_DISALLOW)
+			return -EBUSY;
+		else if (allow == MSM_VIDC_IGNORE)
+			return 0;
+		else if (allow != MSM_VIDC_ALLOW)
+			return -EINVAL;
 
-int msm_vdec_start_cmd(struct msm_vidc_inst *inst)
-{
-	int rc = 0;
+		msm_vidc_scale_power(inst, true);
+		rc = venus_hfi_session_command(inst,
+				HFI_CMD_DRAIN,
+				INPUT_PORT,
+				HFI_PAYLOAD_NONE,
+				NULL,
+				0);
+		if (rc)
+			return rc;
+		rc = msm_vidc_state_change_stop(inst);
+		if (rc)
+			return rc;
+	} else if (cmd == V4L2_DEC_CMD_START) {
+		i_vpr_h(inst, "received cmd: resume\n");
+		vb2_clear_last_buffer_dequeued(&inst->vb2q[OUTPUT_META_PORT]);
+		vb2_clear_last_buffer_dequeued(&inst->vb2q[OUTPUT_PORT]);
 
-	i_vpr_h(inst, "received cmd: resume\n");
-	vb2_clear_last_buffer_dequeued(inst->bufq[OUTPUT_META_PORT].vb2q);
-	vb2_clear_last_buffer_dequeued(inst->bufq[OUTPUT_PORT].vb2q);
+		if (capability->cap[CODED_FRAMES].value == CODED_FRAMES_INTERLACE &&
+			is_ubwc_supported_platform(inst) &&
+			!is_ubwc_colorformat(capability->cap[PIX_FMTS].value)) {
+			i_vpr_e(inst,
+				"%s: interlace with non-ubwc color format is unsupported for ubwc supported platforms\n",
+				__func__);
+			return -EINVAL;
+		}
 
-	if (inst->capabilities[CODED_FRAMES].value == CODED_FRAMES_INTERLACE &&
-		!is_ubwc_colorformat(inst->capabilities[PIX_FMTS].value)) {
-		i_vpr_e(inst,
-			"%s: interlace with non-ubwc color format is unsupported\n",
-			__func__);
+		if (!msm_vidc_allow_start(inst))
+			return -EBUSY;
+		port = (inst->state == MSM_VIDC_DRAIN_LAST_FLAG) ? INPUT_PORT : OUTPUT_PORT;
+
+		rc = msm_vidc_state_change_start(inst);
+		if (rc)
+			return rc;
+
+		/* tune power features */
+		inst->decode_batch.enable = msm_vidc_allow_decode_batch(inst);
+		msm_vidc_allow_dcvs(inst);
+		msm_vidc_power_data_reset(inst);
+
+		/* allocate and queue extra dpb buffers */
+		rc = msm_vdec_alloc_and_queue_additional_dpb_buffers(inst);
+		if (rc)
+			return rc;
+
+		/* print final buffer counts & size details */
+		msm_vidc_print_buffer_info(inst);
+
+		rc = msm_vdec_session_resume(inst, port);
+		if (rc)
+			return rc;
+
+	} else {
+		i_vpr_e(inst, "%s: unknown cmd %d\n", __func__, cmd);
 		return -EINVAL;
 	}
 
-	/* tune power features */
-	inst->decode_batch.enable = msm_vidc_allow_decode_batch(inst);
-	msm_vidc_allow_dcvs(inst);
-	msm_vidc_power_data_reset(inst);
-
-	/*
-	 * client is completing partial port reconfiguration,
-	 * hence reallocate input internal buffers before input port
-	 * is resumed.
-	 */
-	if (is_sub_state(inst, MSM_VIDC_DRC) &&
-		is_sub_state(inst, MSM_VIDC_DRC_LAST_BUFFER) &&
-		is_sub_state(inst, MSM_VIDC_INPUT_PAUSE)) {
-		i_vpr_h(inst, "%s: alloc and queue input internal buffers\n",
-			__func__);
-		rc = msm_vidc_alloc_and_queue_input_internal_buffers(inst);
-		if (rc)
-			return rc;
-
-		rc = msm_vidc_set_stage(inst, STAGE);
-		if (rc)
-			return rc;
-
-		rc = msm_vidc_set_pipe(inst, PIPE);
-		if (rc)
-			return rc;
-	}
-
-	/* allocate and queue extra dpb buffers */
-	rc = msm_vdec_alloc_and_queue_additional_dpb_buffers(inst);
-	if (rc)
-		return rc;
-
-	/* queue pending deferred buffers */
-	rc = msm_vidc_queue_deferred_buffers(inst, MSM_VIDC_BUF_OUTPUT);
-	if (rc)
-		return rc;
-
-	/* print final buffer counts & size details */
-	msm_vidc_print_buffer_info(inst);
-
-	/* print internal buffer memory usage stats */
-	msm_vidc_print_memory_stats(inst);
-
-	rc = msm_vidc_process_resume(inst);
-	if (rc)
-		return rc;
-
-	return rc;
+	return 0;
 }
 
 int msm_vdec_try_fmt(struct msm_vidc_inst *inst, struct v4l2_format *f)
@@ -2181,34 +2422,36 @@ int msm_vdec_try_fmt(struct msm_vidc_inst *inst, struct v4l2_format *f)
 	struct v4l2_pix_format_mplane *pixmp = &f->fmt.pix_mp;
 	u32 pix_fmt;
 
+	if (!inst) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return -EINVAL;
+	}
+
 	memset(pixmp->reserved, 0, sizeof(pixmp->reserved));
 	if (f->type == INPUT_MPLANE) {
-		pix_fmt = v4l2_codec_to_driver(inst, f->fmt.pix_mp.pixelformat, __func__);
+		pix_fmt = v4l2_codec_to_driver(f->fmt.pix_mp.pixelformat, __func__);
 		if (!pix_fmt) {
-			i_vpr_e(inst, "%s: unsupported codec, set current params\n", __func__);
-			f->fmt.pix_mp.width = inst->fmts[INPUT_PORT].fmt.pix_mp.width;
-			f->fmt.pix_mp.height = inst->fmts[INPUT_PORT].fmt.pix_mp.height;
-			f->fmt.pix_mp.pixelformat = inst->fmts[INPUT_PORT].fmt.pix_mp.pixelformat;
-			pix_fmt = v4l2_codec_to_driver(inst, f->fmt.pix_mp.pixelformat, __func__);
+			i_vpr_h(inst, "%s: unsupported codec, set default params\n", __func__);
+			f->fmt.pix_mp.width = DEFAULT_WIDTH;
+			f->fmt.pix_mp.height = DEFAULT_HEIGHT;
+			f->fmt.pix_mp.pixelformat = V4L2_PIX_FMT_H264;
+			pix_fmt = v4l2_codec_to_driver(f->fmt.pix_mp.pixelformat, __func__);
 		}
 	} else if (f->type == OUTPUT_MPLANE) {
-		pix_fmt = v4l2_colorformat_to_driver(inst, f->fmt.pix_mp.pixelformat, __func__);
-		if (!pix_fmt) {
-			i_vpr_e(inst, "%s: unsupported format, set current params\n", __func__);
-			f->fmt.pix_mp.pixelformat = inst->fmts[OUTPUT_PORT].fmt.pix_mp.pixelformat;
-			f->fmt.pix_mp.width = inst->fmts[OUTPUT_PORT].fmt.pix_mp.width;
-			f->fmt.pix_mp.height = inst->fmts[OUTPUT_PORT].fmt.pix_mp.height;
-		}
-		if (inst->bufq[INPUT_PORT].vb2q->streaming) {
+		if (inst->vb2q[INPUT_PORT].streaming) {
 			f->fmt.pix_mp.height = inst->fmts[INPUT_PORT].fmt.pix_mp.height;
 			f->fmt.pix_mp.width = inst->fmts[INPUT_PORT].fmt.pix_mp.width;
 		}
-	} else if (f->type == INPUT_META_PLANE) {
-		f->fmt.meta.dataformat = inst->fmts[INPUT_META_PORT].fmt.meta.dataformat;
-		f->fmt.meta.buffersize = inst->fmts[INPUT_META_PORT].fmt.meta.buffersize;
-	} else if (f->type == OUTPUT_META_PLANE) {
-		f->fmt.meta.dataformat = inst->fmts[OUTPUT_META_PORT].fmt.meta.dataformat;
-		f->fmt.meta.buffersize = inst->fmts[OUTPUT_META_PORT].fmt.meta.buffersize;
+		pix_fmt = v4l2_colorformat_to_driver(f->fmt.pix_mp.pixelformat, __func__);
+		if (!pix_fmt) {
+			i_vpr_h(inst, "%s: unsupported format, set default params\n", __func__);
+			f->fmt.pix_mp.pixelformat = V4L2_PIX_FMT_VIDC_NV12C;
+			f->fmt.pix_mp.width = VIDEO_Y_STRIDE_PIX(f->fmt.pix_mp.pixelformat,
+								 DEFAULT_WIDTH);
+			f->fmt.pix_mp.height = VIDEO_Y_SCANLINES(f->fmt.pix_mp.pixelformat,
+								 DEFAULT_HEIGHT);
+			pix_fmt = v4l2_colorformat_to_driver(f->fmt.pix_mp.pixelformat, __func__);
+		}
 	} else {
 		i_vpr_e(inst, "%s: invalid type %d\n", __func__, f->type);
 		return -EINVAL;
@@ -2244,12 +2487,14 @@ int msm_vdec_s_fmt(struct msm_vidc_inst *inst, struct v4l2_format *f)
 {
 	int rc = 0;
 	struct msm_vidc_core *core;
-	struct v4l2_format *fmt, *output_fmt;
-	u32 codec_align;
-	enum msm_vidc_colorformat_type colorformat;
+	struct v4l2_format *fmt;
+	u32 codec_align, pix_fmt;
 
+	if (!inst || !inst->core) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return -EINVAL;
+	}
 	core = inst->core;
-	msm_vdec_try_fmt(inst, f);
 
 	if (f->type == INPUT_MPLANE) {
 		if (inst->fmts[INPUT_PORT].fmt.pix_mp.pixelformat !=
@@ -2293,17 +2538,6 @@ int msm_vdec_s_fmt(struct msm_vidc_inst *inst, struct v4l2_format *f)
 		}
 		inst->buffers.input.size =
 			fmt->fmt.pix_mp.plane_fmt[0].sizeimage;
-		/* update input port color info */
-		fmt->fmt.pix_mp.colorspace = f->fmt.pix_mp.colorspace;
-		fmt->fmt.pix_mp.xfer_func = f->fmt.pix_mp.xfer_func;
-		fmt->fmt.pix_mp.ycbcr_enc = f->fmt.pix_mp.ycbcr_enc;
-		fmt->fmt.pix_mp.quantization = f->fmt.pix_mp.quantization;
-		/* update output port color info */
-		output_fmt = &inst->fmts[OUTPUT_PORT];
-		output_fmt->fmt.pix_mp.colorspace = f->fmt.pix_mp.colorspace;
-		output_fmt->fmt.pix_mp.xfer_func = f->fmt.pix_mp.xfer_func;
-		output_fmt->fmt.pix_mp.ycbcr_enc = f->fmt.pix_mp.ycbcr_enc;
-		output_fmt->fmt.pix_mp.quantization = f->fmt.pix_mp.quantization;
 
 		/* update crop dimensions */
 		inst->crop.left = inst->crop.top = 0;
@@ -2311,7 +2545,7 @@ int msm_vdec_s_fmt(struct msm_vidc_inst *inst, struct v4l2_format *f)
 		inst->crop.height = f->fmt.pix_mp.height;
 		i_vpr_h(inst,
 			"%s: type: INPUT, codec %s width %d height %d size %u min_count %d extra_count %d\n",
-			__func__, v4l2_pixelfmt_name(inst, f->fmt.pix_mp.pixelformat),
+			__func__, v4l2_pixelfmt_name(f->fmt.pix_mp.pixelformat),
 			f->fmt.pix_mp.width, f->fmt.pix_mp.height,
 			fmt->fmt.pix_mp.plane_fmt[0].sizeimage,
 			inst->buffers.input.min_count,
@@ -2319,17 +2553,24 @@ int msm_vdec_s_fmt(struct msm_vidc_inst *inst, struct v4l2_format *f)
 	} else if (f->type == INPUT_META_PLANE) {
 		fmt = &inst->fmts[INPUT_META_PORT];
 		fmt->type = INPUT_META_PLANE;
-		fmt->fmt.meta.dataformat =
-			v4l2_colorformat_from_driver(inst, MSM_VIDC_FMT_META, __func__);
-		fmt->fmt.meta.buffersize = call_session_op(core,
-			buffer_size, inst, MSM_VIDC_BUF_INPUT_META);
-		inst->buffers.input_meta.min_count =
-				inst->buffers.input.min_count;
-		inst->buffers.input_meta.extra_count =
-				inst->buffers.input.extra_count;
-		inst->buffers.input_meta.actual_count =
-				inst->buffers.input.actual_count;
-		inst->buffers.input_meta.size = fmt->fmt.meta.buffersize;
+		fmt->fmt.meta.dataformat = V4L2_META_FMT_VIDC;
+		if (is_input_meta_enabled(inst)) {
+			fmt->fmt.meta.buffersize = call_session_op(core,
+				buffer_size, inst, MSM_VIDC_BUF_INPUT_META);
+			inst->buffers.input_meta.min_count =
+					inst->buffers.input.min_count;
+			inst->buffers.input_meta.extra_count =
+					inst->buffers.input.extra_count;
+			inst->buffers.input_meta.actual_count =
+					inst->buffers.input.actual_count;
+			inst->buffers.input_meta.size = fmt->fmt.meta.buffersize;
+		} else {
+			fmt->fmt.meta.buffersize = 0;
+			inst->buffers.input_meta.min_count = 0;
+			inst->buffers.input_meta.extra_count = 0;
+			inst->buffers.input_meta.actual_count = 0;
+			inst->buffers.input_meta.size = 0;
+		}
 		i_vpr_h(inst,
 			"%s: type: INPUT_META, size %u min_count %d extra_count %d\n",
 			__func__, fmt->fmt.meta.buffersize,
@@ -2338,25 +2579,25 @@ int msm_vdec_s_fmt(struct msm_vidc_inst *inst, struct v4l2_format *f)
 	} else if (f->type == OUTPUT_MPLANE) {
 		fmt = &inst->fmts[OUTPUT_PORT];
 		fmt->type = OUTPUT_MPLANE;
-		if (inst->bufq[INPUT_PORT].vb2q->streaming) {
+		if (inst->vb2q[INPUT_PORT].streaming) {
 			f->fmt.pix_mp.height = inst->fmts[INPUT_PORT].fmt.pix_mp.height;
 			f->fmt.pix_mp.width = inst->fmts[INPUT_PORT].fmt.pix_mp.width;
 		}
 		fmt->fmt.pix_mp.pixelformat = f->fmt.pix_mp.pixelformat;
-		colorformat = v4l2_colorformat_to_driver(inst, fmt->fmt.pix_mp.pixelformat,
-			__func__);
-		fmt->fmt.pix_mp.width = video_y_stride_pix(
-			colorformat, f->fmt.pix_mp.width);
-		fmt->fmt.pix_mp.height = video_y_scanlines(
-			colorformat, f->fmt.pix_mp.height);
+		fmt->fmt.pix_mp.width = VIDEO_Y_STRIDE_PIX(
+			fmt->fmt.pix_mp.pixelformat, f->fmt.pix_mp.width);
+		fmt->fmt.pix_mp.height = VIDEO_Y_SCANLINES(
+			fmt->fmt.pix_mp.pixelformat,
+			f->fmt.pix_mp.height);
 		fmt->fmt.pix_mp.num_planes = 1;
 		fmt->fmt.pix_mp.plane_fmt[0].bytesperline =
-			video_y_stride_bytes(
-			colorformat, f->fmt.pix_mp.width);
+			VIDEO_Y_STRIDE_BYTES(
+			inst->fmts[OUTPUT_PORT].fmt.pix_mp.pixelformat,
+			f->fmt.pix_mp.width);
 		fmt->fmt.pix_mp.plane_fmt[0].sizeimage = call_session_op(core,
 			buffer_size, inst, MSM_VIDC_BUF_OUTPUT);
 
-		if (!inst->bufq[INPUT_PORT].vb2q->streaming)
+		if (!inst->vb2q[INPUT_PORT].streaming)
 			inst->buffers.output.min_count = call_session_op(core,
 				min_count, inst, MSM_VIDC_BUF_OUTPUT);
 		inst->buffers.output.extra_count = call_session_op(core,
@@ -2370,10 +2611,11 @@ int msm_vdec_s_fmt(struct msm_vidc_inst *inst, struct v4l2_format *f)
 		}
 		inst->buffers.output.size =
 			fmt->fmt.pix_mp.plane_fmt[0].sizeimage;
-		msm_vidc_update_cap_value(inst, PIX_FMTS, colorformat, __func__);
+		pix_fmt = v4l2_colorformat_to_driver(f->fmt.pix_mp.pixelformat, __func__);
+		msm_vidc_update_cap_value(inst, PIX_FMTS, pix_fmt, __func__);
 
 		/* update crop while input port is not streaming */
-		if (!inst->bufq[INPUT_PORT].vb2q->streaming) {
+		if (!inst->vb2q[INPUT_PORT].streaming) {
 			inst->crop.top = 0;
 			inst->crop.left = 0;
 			inst->crop.width = f->fmt.pix_mp.width;
@@ -2381,7 +2623,7 @@ int msm_vdec_s_fmt(struct msm_vidc_inst *inst, struct v4l2_format *f)
 		}
 		i_vpr_h(inst,
 			"%s: type: OUTPUT, format %s width %d height %d size %u min_count %d extra_count %d\n",
-			__func__, v4l2_pixelfmt_name(inst, fmt->fmt.pix_mp.pixelformat),
+			__func__, v4l2_pixelfmt_name(fmt->fmt.pix_mp.pixelformat),
 			fmt->fmt.pix_mp.width, fmt->fmt.pix_mp.height,
 			fmt->fmt.pix_mp.plane_fmt[0].sizeimage,
 			inst->buffers.output.min_count,
@@ -2389,17 +2631,24 @@ int msm_vdec_s_fmt(struct msm_vidc_inst *inst, struct v4l2_format *f)
 	} else if (f->type == OUTPUT_META_PLANE) {
 		fmt = &inst->fmts[OUTPUT_META_PORT];
 		fmt->type = OUTPUT_META_PLANE;
-		fmt->fmt.meta.dataformat =
-			v4l2_colorformat_from_driver(inst, MSM_VIDC_FMT_META, __func__);
-		fmt->fmt.meta.buffersize = call_session_op(core,
-			buffer_size, inst, MSM_VIDC_BUF_OUTPUT_META);
-		inst->buffers.output_meta.min_count =
-				inst->buffers.output.min_count;
-		inst->buffers.output_meta.extra_count =
-				inst->buffers.output.extra_count;
-		inst->buffers.output_meta.actual_count =
-				inst->buffers.output.actual_count;
-		inst->buffers.output_meta.size = fmt->fmt.meta.buffersize;
+		fmt->fmt.meta.dataformat = V4L2_META_FMT_VIDC;
+		if (is_output_meta_enabled(inst)) {
+			fmt->fmt.meta.buffersize = call_session_op(core,
+				buffer_size, inst, MSM_VIDC_BUF_OUTPUT_META);
+			inst->buffers.output_meta.min_count =
+					inst->buffers.output.min_count;
+			inst->buffers.output_meta.extra_count =
+					inst->buffers.output.extra_count;
+			inst->buffers.output_meta.actual_count =
+					inst->buffers.output.actual_count;
+			inst->buffers.output_meta.size = fmt->fmt.meta.buffersize;
+		} else {
+			fmt->fmt.meta.buffersize = 0;
+			inst->buffers.output_meta.min_count = 0;
+			inst->buffers.output_meta.extra_count = 0;
+			inst->buffers.output_meta.actual_count = 0;
+			inst->buffers.output_meta.size = 0;
+		}
 		i_vpr_h(inst,
 			"%s: type: OUTPUT_META, size %u min_count %d extra_count %d\n",
 			__func__, fmt->fmt.meta.buffersize,
@@ -2420,6 +2669,11 @@ int msm_vdec_g_fmt(struct msm_vidc_inst *inst, struct v4l2_format *f)
 	int rc = 0;
 	int port;
 
+	if (!inst) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return -EINVAL;
+	}
+
 	port = v4l2_type_to_driver_port(inst, f->type, __func__);
 	if (port < 0)
 		return -EINVAL;
@@ -2429,14 +2683,22 @@ int msm_vdec_g_fmt(struct msm_vidc_inst *inst, struct v4l2_format *f)
 	return rc;
 }
 
-int msm_vdec_s_selection(struct msm_vidc_inst *inst, struct v4l2_selection *s)
+int msm_vdec_s_selection(struct msm_vidc_inst* inst, struct v4l2_selection* s)
 {
+	if (!inst || !s) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return -EINVAL;
+	}
 	i_vpr_e(inst, "%s: unsupported\n", __func__);
 	return -EINVAL;
 }
 
-int msm_vdec_g_selection(struct msm_vidc_inst *inst, struct v4l2_selection *s)
+int msm_vdec_g_selection(struct msm_vidc_inst* inst, struct v4l2_selection* s)
 {
+	if (!inst || !s) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return -EINVAL;
+	}
 	if (s->type != OUTPUT_MPLANE && s->type != V4L2_BUF_TYPE_VIDEO_CAPTURE) {
 		i_vpr_e(inst, "%s: invalid type %d\n", __func__, s->type);
 		return -EINVAL;
@@ -2466,39 +2728,133 @@ int msm_vdec_g_selection(struct msm_vidc_inst *inst, struct v4l2_selection *s)
 	return 0;
 }
 
-int msm_vdec_subscribe_event(struct msm_vidc_inst *inst,
-		const struct v4l2_event_subscription *sub)
+int msm_vdec_s_param(struct msm_vidc_inst *inst,
+		struct v4l2_streamparm *s_parm)
 {
 	int rc = 0;
+	struct msm_vidc_inst_capability *capability = NULL;
+	struct v4l2_fract *timeperframe = NULL;
+	u32 q16_rate, max_rate, default_rate;
+	u64 us_per_frame = 0, input_rate = 0;
+	bool is_frame_rate = false;
 
-	switch (sub->type) {
-	case V4L2_EVENT_EOS:
-		rc = v4l2_event_subscribe(&inst->fh, sub, MAX_EVENTS, NULL);
-		break;
-	case V4L2_EVENT_SOURCE_CHANGE:
-		rc = v4l2_src_change_event_subscribe(&inst->fh, sub);
-		break;
-	case V4L2_EVENT_CTRL:
-		rc = v4l2_ctrl_subscribe_event(&inst->fh, sub);
-		break;
-	default:
-		i_vpr_e(inst, "%s: invalid type %d id %d\n", __func__, sub->type, sub->id);
+	if (!inst || !s_parm) {
+		d_vpr_e("%s: invalid params\n", __func__);
 		return -EINVAL;
 	}
+	capability = inst->capabilities;
 
-	if (rc)
-		i_vpr_e(inst, "%s: failed, type %d id %d\n",
-			__func__, sub->type, sub->id);
+	if (s_parm->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
+		timeperframe = &s_parm->parm.output.timeperframe;
+		max_rate = capability->cap[FRAME_RATE].max >> 16;
+		default_rate = capability->cap[FRAME_RATE].value >> 16;
+		is_frame_rate = true;
+	} else {
+		timeperframe = &s_parm->parm.capture.timeperframe;
+		max_rate = capability->cap[OPERATING_RATE].max >> 16;
+		default_rate = capability->cap[OPERATING_RATE].value >> 16;
+	}
+
+	if (!timeperframe->denominator || !timeperframe->numerator) {
+		i_vpr_e(inst, "%s: type %s, invalid rate\n", __func__,
+			v4l2_type_name(s_parm->type));
+		input_rate = default_rate;
+		goto set_default;
+	}
+
+	us_per_frame = timeperframe->numerator * (u64)USEC_PER_SEC;
+	do_div(us_per_frame, timeperframe->denominator);
+
+	if (!us_per_frame) {
+		i_vpr_e(inst, "%s: us_per_frame is zero\n", __func__);
+		rc = -EINVAL;
+		goto exit;
+	}
+
+	input_rate = (u64)USEC_PER_SEC;
+	do_div(input_rate, us_per_frame);
+
+set_default:
+	i_vpr_h(inst, "%s: type %s, %s value %llu\n",
+		__func__, v4l2_type_name(s_parm->type),
+		is_frame_rate ? "frame rate" : "operating rate", input_rate);
+
+	q16_rate = (u32)input_rate << 16;
+	msm_vidc_update_cap_value(inst, is_frame_rate ? FRAME_RATE : OPERATING_RATE,
+		q16_rate, __func__);
+	if (is_realtime_session(inst) &&
+		((s_parm->type == INPUT_MPLANE && inst->vb2q[INPUT_PORT].streaming) ||
+		(s_parm->type == OUTPUT_MPLANE && inst->vb2q[OUTPUT_PORT].streaming))) {
+		rc = msm_vidc_check_core_mbps(inst);
+		if (rc) {
+			i_vpr_e(inst, "%s: unsupported load\n", __func__);
+			goto reset_rate;
+		}
+		rc = input_rate > max_rate;
+		if (rc) {
+			i_vpr_e(inst, "%s: unsupported rate %llu, max %u\n", __func__,
+				input_rate, max_rate);
+			rc = -ENOMEM;
+			goto reset_rate;
+		}
+	}
+	inst->priority_level = MSM_VIDC_PRIORITY_HIGH;
+
+	if (is_frame_rate)
+		capability->cap[FRAME_RATE].flags |= CAP_FLAG_CLIENT_SET;
+	else
+		capability->cap[OPERATING_RATE].flags |= CAP_FLAG_CLIENT_SET;
+
+	return 0;
+
+reset_rate:
+	if (rc) {
+		i_vpr_e(inst, "%s: setting rate %llu failed, reset to %u\n", __func__,
+			input_rate, default_rate);
+		msm_vidc_update_cap_value(inst, is_frame_rate ? FRAME_RATE : OPERATING_RATE,
+			default_rate << 16, __func__);
+	}
+exit:
 	return rc;
 }
 
-static int msm_vdec_check_colorformat_supported(struct msm_vidc_inst *inst,
+int msm_vdec_g_param(struct msm_vidc_inst *inst,
+		struct v4l2_streamparm *s_parm)
+{
+	struct msm_vidc_inst_capability *capability = NULL;
+	struct v4l2_fract *timeperframe = NULL;
+
+	if (!inst || !s_parm) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return -EINVAL;
+	}
+	capability = inst->capabilities;
+
+	if (s_parm->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
+		timeperframe = &s_parm->parm.output.timeperframe;
+		timeperframe->numerator = 1;
+		timeperframe->denominator =
+			capability->cap[FRAME_RATE].value >> 16;
+	} else {
+		timeperframe = &s_parm->parm.capture.timeperframe;
+		timeperframe->numerator = 1;
+		timeperframe->denominator =
+			capability->cap[OPERATING_RATE].value >> 16;
+	}
+
+	i_vpr_h(inst, "%s: type %u, num %u denom %u\n",
+		__func__, s_parm->type, timeperframe->numerator,
+		timeperframe->denominator);
+	return 0;
+}
+
+static int msm_vdec_check_colorformat_supported(struct msm_vidc_inst* inst,
 		enum msm_vidc_colorformat_type colorformat)
 {
 	bool supported = true;
 
 	/* do not reject coloformats before streamon */
-	if (!inst->bufq[INPUT_PORT].vb2q->streaming)
+	if (!inst->vb2q[INPUT_PORT].streaming)
 		return true;
 
 	/*
@@ -2506,14 +2862,15 @@ static int msm_vdec_check_colorformat_supported(struct msm_vidc_inst *inst,
 	 * bit_depth 10 bit supports 10 bit colorformats only
 	 * interlace supports ubwc colorformats only
 	 */
-	if (inst->capabilities[BIT_DEPTH].value == BIT_DEPTH_8 &&
+	if (inst->capabilities->cap[BIT_DEPTH].value == BIT_DEPTH_8 &&
 		!is_8bit_colorformat(colorformat))
 		supported = false;
-	if (inst->capabilities[BIT_DEPTH].value == BIT_DEPTH_10 &&
+	if (inst->capabilities->cap[BIT_DEPTH].value == BIT_DEPTH_10 &&
 		!is_10bit_colorformat(colorformat))
 		supported = false;
-	if (inst->capabilities[CODED_FRAMES].value ==
+	if (inst->capabilities->cap[CODED_FRAMES].value ==
 		CODED_FRAMES_INTERLACE &&
+		is_ubwc_supported_platform(inst) &&
 		!is_ubwc_colorformat(colorformat))
 		supported = false;
 
@@ -2527,7 +2884,8 @@ int msm_vdec_enum_fmt(struct msm_vidc_inst *inst, struct v4l2_fmtdesc *f)
 	u32 array[32] = {0};
 	u32 i = 0;
 
-	if (f->index >= ARRAY_SIZE(array)) {
+	if (!inst || !inst->core || !inst->capabilities || !f ||
+		f->index >= ARRAY_SIZE(array)) {
 		d_vpr_e("%s: invalid params\n", __func__);
 		return -EINVAL;
 	}
@@ -2547,14 +2905,14 @@ int msm_vdec_enum_fmt(struct msm_vidc_inst *inst, struct v4l2_fmtdesc *f)
 		}
 		if (!array[f->index])
 			return -EINVAL;
-		f->pixelformat = v4l2_codec_from_driver(inst, array[f->index],
+		f->pixelformat = v4l2_codec_from_driver(array[f->index],
 				__func__);
 		if (!f->pixelformat)
 			return -EINVAL;
 		f->flags = V4L2_FMT_FLAG_COMPRESSED;
 		strlcpy(f->description, "codec", sizeof(f->description));
 	} else if (f->type == OUTPUT_MPLANE) {
-		u32 formats = inst->capabilities[PIX_FMTS].step_or_mask;
+		u32 formats = inst->capabilities->cap[PIX_FMTS].step_or_mask;
 		u32 idx = 0;
 
 		for (i = 0; i <= 31; i++) {
@@ -2570,15 +2928,14 @@ int msm_vdec_enum_fmt(struct msm_vidc_inst *inst, struct v4l2_fmtdesc *f)
 		}
 		if (!array[f->index])
 			return -EINVAL;
-		f->pixelformat = v4l2_colorformat_from_driver(inst, array[f->index],
+		f->pixelformat = v4l2_colorformat_from_driver(array[f->index],
 				__func__);
 		if (!f->pixelformat)
 			return -EINVAL;
 		strlcpy(f->description, "colorformat", sizeof(f->description));
 	} else if (f->type == INPUT_META_PLANE || f->type == OUTPUT_META_PLANE) {
 		if (!f->index) {
-			f->pixelformat =
-				v4l2_colorformat_from_driver(inst, MSM_VIDC_FMT_META, __func__);
+			f->pixelformat = V4L2_META_FMT_VIDC;
 			strlcpy(f->description, "metadata", sizeof(f->description));
 		} else {
 			return -EINVAL;
@@ -2587,8 +2944,7 @@ int msm_vdec_enum_fmt(struct msm_vidc_inst *inst, struct v4l2_fmtdesc *f)
 	memset(f->reserved, 0, sizeof(f->reserved));
 
 	i_vpr_h(inst, "%s: index %d, %s: %s, flags %#x\n",
-		__func__, f->index, f->description,
-		v4l2_pixelfmt_name(inst, f->pixelformat), f->flags);
+		__func__, f->index, f->description, v4l2_pixelfmt_name(f->pixelformat), f->flags);
 	return rc;
 }
 
@@ -2597,8 +2953,11 @@ int msm_vdec_inst_init(struct msm_vidc_inst *inst)
 	int rc = 0;
 	struct msm_vidc_core *core;
 	struct v4l2_format *f;
-	enum msm_vidc_colorformat_type colorformat;
 
+	if (!inst || !inst->core) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return -EINVAL;
+	}
 	core = inst->core;
 
 	INIT_DELAYED_WORK(&inst->decode_batch.work, msm_vidc_batch_handler);
@@ -2634,9 +2993,8 @@ int msm_vdec_inst_init(struct msm_vidc_inst *inst)
 
 	f = &inst->fmts[INPUT_META_PORT];
 	f->type = INPUT_META_PLANE;
-	f->fmt.meta.dataformat =
-		v4l2_colorformat_from_driver(inst, MSM_VIDC_FMT_META, __func__);;
-	f->fmt.meta.buffersize = MSM_VIDC_METADATA_SIZE;
+	f->fmt.meta.dataformat = V4L2_META_FMT_VIDC;
+	f->fmt.meta.buffersize = 0;
 	inst->buffers.input_meta.min_count = 0;
 	inst->buffers.input_meta.extra_count = 0;
 	inst->buffers.input_meta.actual_count = 0;
@@ -2644,15 +3002,16 @@ int msm_vdec_inst_init(struct msm_vidc_inst *inst)
 
 	f = &inst->fmts[OUTPUT_PORT];
 	f->type = OUTPUT_MPLANE;
-	f->fmt.pix_mp.pixelformat =
-		v4l2_colorformat_from_driver(inst, MSM_VIDC_FMT_NV12C, __func__);
-	colorformat = v4l2_colorformat_to_driver(inst,
-		f->fmt.pix_mp.pixelformat, __func__);
-	f->fmt.pix_mp.width = video_y_stride_pix(colorformat, DEFAULT_WIDTH);
-	f->fmt.pix_mp.height = video_y_scanlines(colorformat, DEFAULT_HEIGHT);
+	f->fmt.pix_mp.pixelformat = V4L2_PIX_FMT_VIDC_NV12C;
+	f->fmt.pix_mp.width = VIDEO_Y_STRIDE_PIX(f->fmt.pix_mp.pixelformat,
+		DEFAULT_WIDTH);
+	f->fmt.pix_mp.height = VIDEO_Y_SCANLINES(f->fmt.pix_mp.pixelformat,
+		DEFAULT_HEIGHT);
 	f->fmt.pix_mp.num_planes = 1;
 	f->fmt.pix_mp.plane_fmt[0].bytesperline =
-		video_y_stride_bytes(colorformat, DEFAULT_WIDTH);
+		VIDEO_Y_STRIDE_BYTES(
+		inst->fmts[OUTPUT_PORT].fmt.pix_mp.pixelformat,
+		DEFAULT_WIDTH);
 	f->fmt.pix_mp.plane_fmt[0].sizeimage = call_session_op(core,
 		buffer_size, inst, MSM_VIDC_BUF_OUTPUT);
 	f->fmt.pix_mp.field = V4L2_FIELD_NONE;
@@ -2668,19 +3027,18 @@ int msm_vdec_inst_init(struct msm_vidc_inst *inst)
 			inst->buffers.output.min_count +
 			inst->buffers.output.extra_count;
 	inst->buffers.output.size = f->fmt.pix_mp.plane_fmt[0].sizeimage;
-	inst->fw_min_count = 0;
+	inst->max_map_output_count = MAX_MAP_OUTPUT_COUNT;
 
 	f = &inst->fmts[OUTPUT_META_PORT];
 	f->type = OUTPUT_META_PLANE;
-	f->fmt.meta.dataformat =
-		v4l2_colorformat_from_driver(inst, MSM_VIDC_FMT_META, __func__);
-	f->fmt.meta.buffersize = MSM_VIDC_METADATA_SIZE;
+	f->fmt.meta.dataformat = V4L2_META_FMT_VIDC;
+	f->fmt.meta.buffersize = 0;
 	inst->buffers.output_meta.min_count = 0;
 	inst->buffers.output_meta.extra_count = 0;
 	inst->buffers.output_meta.actual_count = 0;
 	inst->buffers.output_meta.size = 0;
-	inst->input_dpb_list_enabled = false;
-	inst->output_dpb_list_enabled = false;
+
+	inst->priority_level = MSM_VIDC_PRIORITY_LOW;
 
 	rc = msm_vdec_codec_change(inst,
 			inst->fmts[INPUT_PORT].fmt.pix_mp.pixelformat);
@@ -2694,6 +3052,10 @@ int msm_vdec_inst_deinit(struct msm_vidc_inst *inst)
 {
 	int rc = 0;
 
+	if (!inst) {
+		d_vpr_e("%s: invalid params\n", __func__);
+		return -EINVAL;
+	}
 	/* cancel pending batch work */
 	cancel_batch_work(inst);
 	rc = msm_vidc_ctrl_handler_deinit(inst);
