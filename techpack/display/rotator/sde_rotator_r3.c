@@ -1430,14 +1430,14 @@ static void sde_hw_rotator_vbif_rt_setting(void)
 		for (j = 0; j < MAX_XIN; j++) {
 			reg_high = ((mdata->vbif_xin_id[j]
 						& 0x8) >> 3) * 4 + (i * 8);
-			reg_shift = (mdata->vbif_xin_id[j] & 0x7) * 4;
+			reg_shift = mdata->vbif_xin_id[j] * 4;
 
 			reg_val = SDE_VBIF_READ(mdata,
 			MMSS_VBIF_NRT_VBIF_QOS_RP_REMAP_000 + reg_high);
 			reg_val_lvl = SDE_VBIF_READ(mdata,
 			MMSS_VBIF_NRT_VBIF_QOS_LVL_REMAP_000 + reg_high);
 
-			mask = 0x7 << reg_shift;
+			mask = 0x7 << (mdata->vbif_xin_id[j] * 4);
 
 			vbif_qos = mdata->vbif_nrt_qos[i];
 
@@ -3699,38 +3699,6 @@ static int sde_rotator_hw_rev_init(struct sde_hw_rotator *rot)
 				sde_hw_rotator_v5_inpixfmts;
 		rot->num_inpixfmt[SDE_ROTATOR_MODE_OFFLINE] =
 				ARRAY_SIZE(sde_hw_rotator_v5_inpixfmts);
-		rot->outpixfmts[SDE_ROTATOR_MODE_OFFLINE] =
-				sde_hw_rotator_v5_outpixfmts;
-		rot->num_outpixfmt[SDE_ROTATOR_MODE_OFFLINE] =
-				ARRAY_SIZE(sde_hw_rotator_v5_outpixfmts);
-		rot->downscale_caps =
-			"LINEAR/1.5/2/4/8/16/32/64 TILE/1.5/2/4 TP10/1.5/2";
-	} else if (IS_SDE_MAJOR_MINOR_SAME(mdata->mdss_version,
-				SDE_MDP_HW_REV_690)) {
-		SDEROT_DBG("Sys cache inline rotation not supported\n");
-		set_bit(SDE_CAPS_PARTIALWR,  mdata->sde_caps_map);
-		set_bit(SDE_CAPS_HW_TIMESTAMP, mdata->sde_caps_map);
-		set_bit(SDE_CAPS_UBWC_2, mdata->sde_caps_map);
-		rot->inpixfmts[SDE_ROTATOR_MODE_OFFLINE] =
-				sde_hw_rotator_v5_inpixfmts;
-		rot->num_inpixfmt[SDE_ROTATOR_MODE_OFFLINE] =
-				ARRAY_SIZE(sde_hw_rotator_v5_inpixfmts);
-		rot->outpixfmts[SDE_ROTATOR_MODE_OFFLINE] =
-				sde_hw_rotator_v5_outpixfmts;
-		rot->num_outpixfmt[SDE_ROTATOR_MODE_OFFLINE] =
-				ARRAY_SIZE(sde_hw_rotator_v5_outpixfmts);
-		rot->downscale_caps =
-			"LINEAR/1.5/2/4/8/16/32/64 TILE/1.5/2/4 TP10/1.5/2";
-	} else if (IS_SDE_MAJOR_MINOR_SAME(mdata->mdss_version,
-				SDE_MDP_HW_REV_870)) {
-		SDEROT_DBG("Sys cache inline rotation not supported\n");
-		set_bit(SDE_CAPS_UBWC_2,  mdata->sde_caps_map);
-		set_bit(SDE_CAPS_PARTIALWR,  mdata->sde_caps_map);
-		set_bit(SDE_CAPS_HW_TIMESTAMP, mdata->sde_caps_map);
-		rot->inpixfmts[SDE_ROTATOR_MODE_OFFLINE] =
-				sde_hw_rotator_v6_inpixfmts;
-		rot->num_inpixfmt[SDE_ROTATOR_MODE_OFFLINE] =
-				ARRAY_SIZE(sde_hw_rotator_v6_inpixfmts);
 		rot->outpixfmts[SDE_ROTATOR_MODE_OFFLINE] =
 				sde_hw_rotator_v5_outpixfmts;
 		rot->num_outpixfmt[SDE_ROTATOR_MODE_OFFLINE] =
