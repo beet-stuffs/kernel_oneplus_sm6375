@@ -9,7 +9,8 @@ obj-y += qseecom_builtin.o
 qseecom_builtin-y := qseecom/qseecom.o
 LINUXINCLUDE += -include $(SSG_MODULE_ROOT)/config/sec-kernel_defconfig_smcinvoke.h
 obj-y += smcinvoke_builtin.o
-smcinvoke_builtin-y := smcinvoke/smcinvoke_kernel.o smcinvoke/smcinvoke.o
+smcinvoke_builtin-y := smcinvoke/compat/smcinvoke_kernel.o smcinvoke/compat/smcinvoke.o \
+		       smcinvoke/compat/smci_kernel.o
 obj-$(CONFIG_CRYPTO_DEV_QCEDEV) += qce_builtin.o
 qce_builtin-y := crypto-qti/qce50.o crypto-qti/qcedev.o crypto-qti/qcedev_smmu.o
 else
