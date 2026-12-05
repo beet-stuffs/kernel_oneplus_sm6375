@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2016-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024, Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2023 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #include <linux/kernel.h>
@@ -1130,17 +1130,14 @@ static int dsi_pll_4nm_set_pclk_div(struct dsi_pll_resource *pll, bool commit)
 
 	pll_post_div = dsi_pll_get_pll_post_div(pll);
 	pclk_src_rate = div_u64(pll->vco_rate, pll_post_div);
-	phy_post_div = dsi_pll_get_phy_post_div(pll);
-	dsiclk_sel = dsi_pll_calc_dsiclk_sel(pll);
-
-	dsi_pll_set_dsiclk_sel(pll, dsiclk_sel);
-
-	if (dsiclk_sel == 0) {
-		pclk_src_rate = div_u64(pclk_src_rate, phy_post_div);
-	} else if (dsiclk_sel == 1) {
+	if (pll->type == DSI_PHY_TYPE_DPHY) {
+		dsiclk_sel = 0x1;
+		phy_post_div = dsi_pll_get_phy_post_div(pll);
 		pclk_src_rate = div_u64(pclk_src_rate, phy_post_div);
 		pclk_src_rate = div_u64(pclk_src_rate, 2);
-	} else if (dsiclk_sel == 3 && pll->type == DSI_PHY_TYPE_CPHY) {
+		pclk_div = dsi_pll_calc_dphy_pclk_div(pll);
+	} else {
+		dsiclk_sel = 0x3;
 		pclk_src_rate *= 2;
 		pclk_src_rate = div_u64(pclk_src_rate, 7);
 	}
@@ -1156,6 +1153,7 @@ static int dsi_pll_4nm_set_pclk_div(struct dsi_pll_resource *pll, bool commit)
 			pll->pclk_rate, dsiclk_sel, pclk_div);
 
 	if (commit) {
+		dsi_pll_set_dsiclk_sel(pll, dsiclk_sel);
 		dsi_pll_set_pclk_div(pll, pclk_div);
 	}
 

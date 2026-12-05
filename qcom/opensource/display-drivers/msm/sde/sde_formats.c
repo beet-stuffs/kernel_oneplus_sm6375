@@ -1335,15 +1335,16 @@ int sde_format_validate_fmt(struct msm_kms *kms,
 	}
 
 	while (fmt_list->fourcc_format) {
-		fmt_tmp = sde_get_sde_format_ext(fmt_list->fourcc_format,
-			fmt_list->modifier);
+		    fmt_tmp = sde_get_sde_format_ext(fmt_list->fourcc_format,
+					                fmt_list->modifier);
 		if (fmt_tmp &&
-			(fmt_tmp->base.pixel_format == sde_fmt->base.pixel_format) &&
-			(fmt_tmp->fetch_mode == sde_fmt->fetch_mode) &&
-			(bitmap_equal(fmt_tmp->flag, sde_fmt->flag, SDE_FORMAT_FLAG_BIT_MAX)) &&
-			(fmt_tmp->unpack_tight == sde_fmt->unpack_tight)) {
-			valid_format = true;
-			break;
+			    (fmt_tmp->base.pixel_format == sde_fmt->base.pixel_format) &&
+			    (fmt_tmp->fetch_mode == sde_fmt->fetch_mode) &&
+			    (bitmap_equal(fmt_tmp->flag, sde_fmt->flag,
+			     SDE_FORMAT_FLAG_BIT_MAX)) &&
+			     (fmt_tmp->unpack_tight == sde_fmt->unpack_tight)) {
+			     valid_format = true;
+			     break;
 		}
 		++fmt_list;
 	}

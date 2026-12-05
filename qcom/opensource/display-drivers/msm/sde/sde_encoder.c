@@ -1,5 +1,5 @@
 /*
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  * Copyright (c) 2014-2021, The Linux Foundation. All rights reserved.
  * Copyright (C) 2013 Red Hat
  * Author: Rob Clark <robdclark@gmail.com>
@@ -1137,8 +1137,7 @@ static int _sde_encoder_atomic_check_reserve(struct drm_encoder *drm_enc,
 
 		/* Skip RM allocation for Primary during CWB usecase */
 		if ((!crtc_state->mode_changed && !crtc_state->active_changed &&
-			crtc_state->connectors_changed &&
-			!msm_is_private_mode_changed(conn_state) && (conn_state->crtc ==
+			crtc_state->connectors_changed && (conn_state->crtc ==
 			conn_state->connector->state->crtc)) ||
 			(crtc_state->active_changed && !crtc_state->active))
 			goto skip_reserve;

@@ -17,6 +17,11 @@ ifeq ($(CONFIG_ARCH_NEO), y)
 	LINUX_INC +=	-include $(DISPLAY_ROOT)/config/gki_neodispconf.h
 endif
 
+ifeq ($(CONFIG_ARCH_BLAIR), y)
+	include $(DISPLAY_ROOT)/config/gki_blairdisp.conf
+	LINUX_INC +=	-include $(DISPLAY_ROOT)/config/gki_blairdispconf.h
+endif
+
 ifeq ($(CONFIG_ARCH_PARROT), y)
 	include $(DISPLAY_ROOT)/config/gki_parrotdisp.conf
 	LINUX_INC +=	-include $(DISPLAY_ROOT)/config/gki_parrotdispconf.h
@@ -243,6 +248,7 @@ msm_drm-$(CONFIG_DRM_MSM_DSI) += dsi/dsi_phy.o \
 				 dsi/dsi_pll.o \
 				 dsi/dsi_pll_5nm.o \
 				 dsi/dsi_pll_4nm.o \
+				 dsi/dsi_pll_10nm.o \
 				 dsi/dsi_ctrl_hw_cmn.o \
 				 dsi/dsi_ctrl_hw_2_2.o \
 				 dsi/dsi_ctrl.o \
