@@ -7,12 +7,14 @@ LINUXINCLUDE += -I$(SSG_MODULE_ROOT)/ -I$(SSG_MODULE_ROOT)/linux/ \
 		-include $(SSG_MODULE_ROOT)/config/sec-kernel_defconfig_qseecom.h
 obj-y += qseecom_builtin.o
 qseecom_builtin-y := qseecom/qseecom.o
+qseecom_builtin-$(CONFIG_COMPAT) += qseecom/qseecom_32bit_impl.o
 LINUXINCLUDE += -include $(SSG_MODULE_ROOT)/config/sec-kernel_defconfig_smcinvoke.h
 obj-y += smcinvoke_builtin.o
 smcinvoke_builtin-y := smcinvoke/compat/smcinvoke_kernel.o smcinvoke/compat/smcinvoke.o \
 		       smcinvoke/compat/smci_kernel.o
 obj-$(CONFIG_CRYPTO_DEV_QCEDEV) += qce_builtin.o
 qce_builtin-y := crypto-qti/qce50.o crypto-qti/qcedev.o crypto-qti/qcedev_smmu.o
+qce_builtin-$(CONFIG_COMPAT) += crypto-qti/compat_qcedev.o
 else
 LINUXINCLUDE += -I$(SSG_MODULE_ROOT)/ \
                 -I$(SSG_MODULE_ROOT)/linux/ \
